@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Patch the Android activity: edge-to-edge insets and a real share sheet.
+
+Two changes, both in BlenderActivity.java:
+
+1. enterImmersive() gains the Android 11+ path. The legacy SYSTEM_UI_FLAG set
+   still hides the bars, but without setDecorFitsSystemWindows(false) the native
+   surface stops at the bar edges, which is the black strip at the bottom of the
+   screen. The new path also cuts into the camera notch and asks for swipe-to-
+   reveal bars.
+
+2. openUrl("share:<path>") hands a file to Android's share sheet. Blender already
+   calls openUrl from Python through wm.url_open, so no C++ or JNI change is
+   needed: the add-on calls bpy.ops.wm.url_open(url="share:/path/to/file.mp4")
+   and the chooser appears. The file is published through MediaStore, so no
+   FileProvider dependency is required.
+
+Idempotent: running twice changes nothing.
+"""
+import pathlib
+import re
+import sys
+
+SRC = pathlib.Path(sys.argv[1])
+ACTIVITY = SRC / "build_files/android/apk/app/src/main/java/org/blender/blender/BlenderActivity.java"
+
+SHARE_METHOD = r'''
+  /* ---------------------------------------------------------------------- */
+  /* Share sheet.                                                            */
+  /*                                                                         */
+  /* openUrl("share:<path>") reaches here. The file is published into the     */
+  /* media store first, because a plain file:// URI is refused by Android 7+  */
+  /* and this app targets 34. MediaStore needs no extra dependency.          */
+  /* ---------------------------------------------------------------------- */
+
+  private static String shareMimeFor(String name) {
+    String lower = name.toLowerCase();
+    if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+    if (lower.endsWith(".webm")) return "video/webm";
+    if (lower.endsWith(".mov")) return "video/quicktime";
+    if (lower.endsWith(".png")) return "image/png";
+    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+    if (lower.endsWith(".glb") || lower.endsWith(".gltf")) return "model/gltf-binary";
+    if (lower.endsWith(".obj")) return "model/obj";
+    if (lower.endsWith(".stl")) return "model/stl";
+    if (lower.endsWith(".blend")) return "application/octet-stream";
+    return "application/octet-stream";
+  }
+
+  private void shareFile(String path) {
+    try {
+      File source = new File(path);
+      if (!source.isFile() || source.length() == 0) {
+        Log.w(TAG, "share: nothing at " + path);
+        return;
+      }
+      String mime = shareMimeFor(source.getName());
+      Uri collection;
+      if (mime.startsWith("video/")) {
+        collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+      }
+      else if (mime.startsWith("image/")) {
+        collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+      }
+      else {
+        collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+      }
+
+      android.content.ContentValues values = new android.content.ContentValues();
+      values.put(MediaStore.MediaColumns.DISPLAY_NAME, source.getName());
+      values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+      Uri target = getContentResolver().insert(collection, values);
+      if (target == null) {
+        Log.w(TAG, "share: media store refused the insert");
+        return;
+      }
+      try (InputStream in = new java.io.FileInputStream(source);
+           OutputStream out = getContentResolver().openOutputStream(target)) {
+        if (out == null) {
+          Log.w(TAG, "share: no output stream");
+          return;
+        }
+        byte[] buffer = new byte[64 * 1024];
+        int read;
+        while ((read = in.read(buffer)) > 0) {
+          out.write(buffer, 0, read);
+        }
+      }
+
+      Intent share = new Intent(Intent.ACTION_SEND);
+      share.setType(mime);
+      share.putExtra(Intent.EXTRA_STREAM, target);
+      share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      share.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+      startActivity(Intent.createChooser(share, "Share from Blender"));
+    }
+    catch (Exception ex) {
+      Log.w(TAG, "share failed for " + path, ex);
+    }
+  }
+'''
+
+IMMERSIVE_NEW = r'''  private void enterImmersive() {
+    View d = getWindow().getDecorView();
+    /* Android 11+: the surface owns the whole screen and may cut into the notch.
+     * Without setDecorFitsSystemWindows(false) the surface stops at the bar
+     * edges, and that gap is the black strip along the bottom. */
+    if (Build.VERSION.SDK_INT >= 30) {
+      getWindow().setDecorFitsSystemWindows(false);
+      android.view.WindowManager.LayoutParams attributes = getWindow().getAttributes();
+      attributes.layoutInDisplayCutoutMode =
+          android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+      getWindow().setAttributes(attributes);
+      android.view.WindowInsetsController controller = getWindow().getInsetsController();
+      if (controller != null) {
+        controller.hide(android.view.WindowInsets.Type.systemBars());
+        controller.setSystemBarsBehavior(
+            android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+      }
+    }
+    /* Legacy flags stay: they are the whole story below API 30 and harmless above. */
+    d.setSystemUiVisibility(
+        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        | View.SYSTEM_UI_FLAG_FULLSCREEN
+        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+  }'''
+
+
+def main():
+    if not ACTIVITY.exists():
+        print("  activity patch: BlenderActivity.java not found, skipped")
+        return 0
+    text = ACTIVITY.read_text(encoding="utf-8")
+    original = text
+
+    # 1. share branch inside openUrl
+    if "shareFile(" not in text:
+        marker = "  public boolean openUrl(String url) {\n    try {"
+        branch = ('  public boolean openUrl(String url) {\n'
+                  '    /* share:<path> hands a rendered file to the share sheet. */\n'
+                  '    if (url != null && url.startsWith("share:")) {\n'
+                  '      shareFile(url.substring("share:".length()));\n'
+                  '      return true;\n'
+                  '    }\n'
+                  '    try {')
+        if marker in text:
+            text = text.replace(marker, branch, 1)
+            print("  activity patch: openUrl share branch added")
+        else:
+            print("  activity patch: openUrl shape unexpected, share branch skipped")
+
+        # 2. the method itself, inserted before the class's last closing brace
+        end = text.rstrip().rfind("\n}")
+        if end != -1:
+            text = text[:end] + "\n" + SHARE_METHOD + text[end:]
+            print("  activity patch: shareFile added")
+    else:
+        print("  activity patch: share already present")
+
+    # 3. modern immersive path
+    if "setDecorFitsSystemWindows" not in text:
+        pattern = re.compile(r"  private void enterImmersive\(\) \{.*?\n  \}", re.S)
+        if pattern.search(text):
+            text = pattern.sub(IMMERSIVE_NEW, text, count=1)
+            print("  activity patch: edge-to-edge insets applied")
+        else:
+            print("  activity patch: enterImmersive not matched, skipped")
+    else:
+        print("  activity patch: insets already applied")
+
+    if text != original:
+        ACTIVITY.write_text(text, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

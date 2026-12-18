@@ -29,7 +29,7 @@ env:
   ANDROID_HOME: ${{ github.workspace }}/android-sdk
   BUILD_BASE: ${{ github.workspace }}/deps
   CMAKE_BUILD_PARALLEL_LEVEL: "4"
-  DEPS_KEY: blender-android-deps-fullfast-v1
+  DEPS_KEY: blender-android-deps-fullfast-v2
 
 jobs:
   deps:

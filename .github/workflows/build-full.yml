@@ -1,0 +1,225 @@
+name: build-full-android-apk
+
+# Full Blender feature set (Cycles, Embree, USD, MaterialX, OpenVDB, Alembic,
+# FFmpeg, OIDN, Rubberband) without OSL/LLVM.
+#
+# Why this fits free runners: ANDROID_BUILD_GUIDE.md measures the full tree at
+# ~81 GB, of which LLVM alone is 19 GB and 60 min. android_features_common.cmake
+# already sets WITH_CYCLES_OSL OFF, so LLVM buys nothing here. Dropping it and
+# splitting deps from the APK link keeps every job under a hosted runner's disk.
+#
+# LLVM stays OFF in the fullfast profile. Nothing else is removed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      refresh_deps:
+        description: "rebuild the dependency tree even if the cache hits"
+        type: boolean
+        default: false
+  push:
+    tags: ["v*-full"]
+
+env:
+  ANDROID_ABI: arm64-v8a
+  ANDROID_API: "31"
+  ANDROID_TARGET_API: "34"
+  ANDROID_NDK_VERSION: 28.2.13676358
+  ANDROID_HOME: ${{ github.workspace }}/android-sdk
+  BUILD_BASE: ${{ github.workspace }}/deps
+  CMAKE_BUILD_PARALLEL_LEVEL: "4"
+  DEPS_KEY: blender-android-deps-fullfast-v1
+
+jobs:
+  deps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Reclaim disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY" /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+
+      - name: Add swap
+        run: |
+          sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile
+          sudo mkswap /swapfile && sudo swapon /swapfile
+          free -g
+
+      - name: Checkout source fork
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules \
+            https://github.com/wisdom131-max/blender_for_android.git src
+          cd src && git log -1 --format='%H %s'
+
+      - name: Restore dependency cache
+        id: depcache
+        if: ${{ !inputs.refresh_deps }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/lib/android_arm64
+            deps/work/python-host-install
+          key: ${{ env.DEPS_KEY }}-${{ hashFiles('src/build_files/android/deps/build.sh') }}
+
+      - name: Host toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build meson pkgconf patchelf \
+            nasm yasm autoconf automake libtool libtool-bin bison flex gperf texinfo \
+            curl wget git git-lfs zip unzip xz-utils bzip2 rsync file \
+            libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
+            libreadline-dev libncurses-dev uuid-dev tk-dev
+          echo "ANDROID_HOST_CC=$(command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
+          echo "ANDROID_HOST_CXX=$(command -v g++-15 || command -v g++)" >> "$GITHUB_ENV"
+
+      - name: Android SDK and NDK
+        run: |
+          curl -sL -o /tmp/clt.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          unzip -q /tmp/clt.zip -d /tmp/clt
+          mv /tmp/clt/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SM" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
+          "$SM" --sdk_root="$ANDROID_HOME" "ndk;$ANDROID_NDK_VERSION" "platform-tools" \
+            "build-tools;35.0.1" "platforms;android-35"
+
+      - name: Stage A, 44 dependencies without Python
+        if: steps.depcache.outputs.cache-hit != 'true'
+        working-directory: src
+        run: |
+          bash build_files/android/deps/build.sh \
+            zlib zstd deflate imath fmt tbb openexr png pugixml jpeg brotli freetype \
+            harfbuzz webp tiff openjpeg expat yamlcpp blosc pystring minizipng \
+            opencolorio opensubdiv robinmap openimageio embree alembic materialx \
+            potrace sqlite libffi openssl lzma bzip2 xml2 eigen sse2neon fribidi \
+            abseil vulkan_headers meshoptimizer shaderc ispc oidn
+          rm -rf "$BUILD_BASE"/build/* "$BUILD_BASE"/downloads/* || true
+          df -h /
+
+      - name: Stage B, Python, OpenVDB and video
+        if: steps.depcache.outputs.cache-hit != 'true'
+        working-directory: src
+        run: |
+          bash build_files/android/deps/build.sh \
+            python openvdb ogg vorbis theora opus lame aom x265 vpx x264 ffmpeg
+          rm -rf "$BUILD_BASE"/build/* "$BUILD_BASE"/downloads/* || true
+          df -h /
+
+      - name: Stage D, numpy, USD, rubberband
+        if: steps.depcache.outputs.cache-hit != 'true'
+        working-directory: src
+        run: |
+          bash build_files/android/deps/build.sh numpy usd rubberband
+          rm -rf "$BUILD_BASE"/build/* "$BUILD_BASE"/downloads/* || true
+          du -sh lib/android_arm64; df -h /
+
+      - name: Report dependency tree
+        working-directory: src
+        run: |
+          echo "prefixes: $(ls lib/android_arm64 | wc -l)"
+          ls lib/android_arm64 | tr '\n' ' '
+
+  apk:
+    needs: deps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Reclaim disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY" /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+
+      - name: Add swap
+        run: |
+          sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile
+          sudo mkswap /swapfile && sudo swapon /swapfile
+
+      - name: Checkout source fork
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules \
+            https://github.com/wisdom131-max/blender_for_android.git src
+
+      - name: Restore dependency cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            src/lib/android_arm64
+            deps/work/python-host-install
+          key: ${{ env.DEPS_KEY }}-${{ hashFiles('src/build_files/android/deps/build.sh') }}
+
+      - name: Host toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build meson pkgconf patchelf \
+            nasm yasm autoconf automake libtool libtool-bin bison flex gperf texinfo \
+            curl wget git git-lfs zip unzip xz-utils bzip2 rsync file \
+            libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
+            libreadline-dev libncurses-dev uuid-dev tk-dev
+          echo "ANDROID_HOST_CC=$(command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
+          echo "ANDROID_HOST_CXX=$(command -v g++-15 || command -v g++)" >> "$GITHUB_ENV"
+
+      - name: Android SDK and NDK
+        run: |
+          curl -sL -o /tmp/clt.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          unzip -q /tmp/clt.zip -d /tmp/clt
+          mv /tmp/clt/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SM" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
+          "$SM" --sdk_root="$ANDROID_HOME" "ndk;$ANDROID_NDK_VERSION" "platform-tools" \
+            "build-tools;35.0.1" "platforms;android-35"
+
+      - name: Write the fullfast profile
+        run: |
+          cat > src/build_files/android/android_features_fullfast.cmake <<'CMAKE'
+          include(${CMAKE_CURRENT_LIST_DIR}/android_features_common.cmake)
+          set(WITH_CYCLES ON CACHE BOOL "" FORCE)
+          set(WITH_EMBREE ON CACHE BOOL "" FORCE)
+          set(WITH_CODEC_FFMPEG ON CACHE BOOL "" FORCE)
+          set(WITH_USD ON CACHE BOOL "" FORCE)
+          set(WITH_MATERIALX ON CACHE BOOL "" FORCE)
+          set(WITH_OPENVDB ON CACHE BOOL "" FORCE)
+          set(WITH_ALEMBIC ON CACHE BOOL "" FORCE)
+          set(WITH_RUBBERBAND ON CACHE BOOL "" FORCE)
+          set(WITH_OPENIMAGEDENOISE ON CACHE BOOL "" FORCE)
+          set(WITH_DRACO ON CACHE BOOL "" FORCE)
+          set(WITH_GMP ON CACHE BOOL "" FORCE)
+          set(WITH_MOD_FLUID ON CACHE BOOL "" FORCE)
+          set(WITH_MANIFOLD ON CACHE BOOL "" FORCE)
+          set(WITH_LIBMV ON CACHE BOOL "" FORCE)
+          set(WITH_HARU ON CACHE BOOL "" FORCE)
+          set(WITH_FFTW3 ON CACHE BOOL "" FORCE)
+          set(WITH_MOD_OCEANSIM ON CACHE BOOL "" FORCE)
+          set(WITH_CYCLES_PATH_GUIDING ON CACHE BOOL "" FORCE)
+          set(WITH_LLVM OFF CACHE BOOL "" FORCE)
+          CMAKE
+          grep -c "set(WITH" src/build_files/android/android_features_fullfast.cmake
+
+      - name: Build APK
+        working-directory: src
+        env:
+          BLENDER_ANDROID_FLAVOUR: -fullfast
+          BLENDER_ANDROID_APPLICATION_ID: org.blender.blender.fullfast
+          BLENDER_ANDROID_DEBUGGABLE: "0"
+        run: |
+          export PATH="$(dirname "$(find "$BUILD_BASE" -path '*python-host-install/bin/python3*' -type f | head -1)"):$PATH"
+          bash build_files/android/build_apk.sh fullfast
+          ls -lh android_apk_stage_*/*.apk
+          df -h /
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blender-android-fullfast-apk
+          path: src/android_apk_stage_*/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach APK to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: src/android_apk_stage_*/*.apk

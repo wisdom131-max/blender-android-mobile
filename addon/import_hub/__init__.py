@@ -145,15 +145,13 @@ class IMPORT_OT_render_share(bpy.types.Operator):
 
         shared = False
         if self.share:
-            # The port exposes Android intents through a small Java bridge when
-            # the build includes it. Absent that, we still leave a real file.
-            bridge = getattr(bpy.app, "android_share_file", None)
-            if callable(bridge):
-                try:
-                    bridge(path)
-                    shared = True
-                except Exception:
-                    shared = False
+            # The activity reads openUrl("share:<path>") as a share request and
+            # hands the file to Android's chooser through the media store, so no
+            # extra bridge is needed.
+            try:
+                shared = bool(bpy.ops.wm.url_open(url="share:" + path))
+            except Exception:
+                shared = False
 
         if shared:
             self.report({'INFO'}, "shared")

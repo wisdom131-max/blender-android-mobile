@@ -43,6 +43,8 @@ install_addon ae_pack        "$HERE/ae_pack_init.py"
 install_addon touch_ui       "$HERE/touch_ui_init.py"
 install_addon import_hub     "$HERE/import_hub_init.py"
 install_addon terrain_erosion "$HERE/terrain_erosion_init.py"
+install_addon input_pack      "$HERE/input_pack_init.py"
+install_addon mocap_pack      "$HERE/mocap_pack_init.py"
 
 mkdir -p "$SRC/scripts/startup"
 cat > "$SRC/scripts/startup/blender_android_boot.py" <<'PY'
@@ -50,7 +52,7 @@ cat > "$SRC/scripts/startup/blender_android_boot.py" <<'PY'
 import addon_utils
 
 for _name in ("sculta_bridge", "perf_governor", "ae_pack",
-              "touch_ui", "import_hub", "terrain_erosion"):
+              "touch_ui", "import_hub", "terrain_erosion", "input_pack", "mocap_pack"):
     try:
         addon_utils.enable(_name, default_set=True)
     except Exception:

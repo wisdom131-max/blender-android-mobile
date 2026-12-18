@@ -148,23 +148,7 @@ else:
     print("  package.sh: already patched or anchor missing")
 PY
 
-# 6. minizip-ng: no PPMd -----------------------------------------------------
-python3 - "$SRC" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1]) / "build_files/build_environment/cmake/minizipng.cmake"
-if not p.exists():
-    print("  minizip patch: file not found, skipped")
-    raise SystemExit(0)
-s = p.read_text()
-if "MZ_ZIP_PPMD" in s:
-    print("  minizip patch: already applied")
-    raise SystemExit(0)
-# minizip-ng 4.2 compiles mz_strm_ppmd.c even with MZ_PPMD=OFF in some
-# configurations, which leaves Ppmd8_* undefined at link time. Set every
-# spelling of the switch that ships in 4.x.
-s = s.replace("  -DMZ_PPMD=OFF", "  -DMZ_PPMD=OFF\n  -DMZ_ZIP_PPMD=OFF\n  -DMZ_COMPAT=OFF", 1)
-p.write_text(s)
-print("  minizip patch: applied")
-PY
+# 6. dependency recipes -------------------------------------------------------
+python3 "$HERE/patch-deps.py" "$SRC"
 
 echo "integration applied to $SRC"

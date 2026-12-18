@@ -32,19 +32,26 @@ CMAKE
 echo "  fullfast profile written"
 
 # 3. add-ons + autoload ------------------------------------------------------
-install_addon() {  # name, source file
-  mkdir -p "$SRC/scripts/addons/$1"
-  cp "$2" "$SRC/scripts/addons/$1/__init__.py"
-  echo "  add-on installed: $1"
+install_addon() {  # name
+  local name="$1"
+  local source="$HERE/../addon/$name/__init__.py"
+  [ -f "$source" ] || source="$HERE/${name}_init.py"
+  if [ ! -f "$source" ]; then
+    echo "  add-on MISSING: $name ($source)"
+    return 0
+  fi
+  mkdir -p "$SRC/scripts/addons/$name"
+  cp "$source" "$SRC/scripts/addons/$name/__init__.py"
+  echo "  add-on installed: $name"
 }
-install_addon sculta_bridge  "$HERE/sculta_bridge_init.py"
-install_addon perf_governor  "$HERE/perf_governor_init.py"
-install_addon ae_pack        "$HERE/ae_pack_init.py"
-install_addon touch_ui       "$HERE/touch_ui_init.py"
-install_addon import_hub     "$HERE/import_hub_init.py"
-install_addon terrain_erosion "$HERE/terrain_erosion_init.py"
-install_addon input_pack      "$HERE/input_pack_init.py"
-install_addon mocap_pack      "$HERE/mocap_pack_init.py"
+install_addon sculta_bridge
+install_addon perf_governor
+install_addon ae_pack
+install_addon touch_ui
+install_addon import_hub
+install_addon terrain_erosion
+install_addon input_pack
+install_addon mocap_pack
 
 mkdir -p "$SRC/scripts/startup"
 cat > "$SRC/scripts/startup/blender_android_boot.py" <<'PY'
@@ -120,6 +127,8 @@ if pattern.search(s):
 else:
     print("  divisor patch: function not matched, skipped")
 PY
+
+python3 "$HERE/patch-activity.py" "$SRC"
 
 # 5. stage sculta into the APK ----------------------------------------------
 python3 - "$SRC" <<'PY'

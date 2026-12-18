@@ -93,6 +93,11 @@ jobs:
           "$SM" --sdk_root="$ANDROID_HOME" "ndk;$ANDROID_NDK_VERSION" "platform-tools" \
             "build-tools;35.0.1" "platforms;android-35"
 
+      - name: Apply source patches before dependencies
+        run: |
+          git clone --depth 1 "${{ github.server_url }}/${{ github.repository }}" ci-src
+          bash ci-src/ci/apply-integration.sh src
+
       - name: Stage A, 44 dependencies without Python
         if: steps.depcache.outputs.cache-hit != 'true'
         working-directory: src

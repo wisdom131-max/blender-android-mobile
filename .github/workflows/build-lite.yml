@@ -1,0 +1,123 @@
+name: build-android-apk
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "lite (fits hosted runners) or full (self-hosted only)"
+        default: lite
+        type: choice
+        options: [lite, full]
+      upstream_ref:
+        description: "commit or branch of the source fork to build"
+        default: main
+  push:
+    tags: ["v*"]
+
+env:
+  ANDROID_ABI: arm64-v8a
+  ANDROID_API: "31"
+  ANDROID_TARGET_API: "34"
+  ANDROID_NDK_VERSION: 28.2.13676358
+  ANDROID_HOME: ${{ github.workspace }}/android-sdk
+  BUILD_BASE: ${{ github.workspace }}/deps
+
+jobs:
+  build:
+    # full needs ~120 GB of disk. Hosted runners have about 45 GB after cleanup,
+    # so full must run on a self-hosted runner carrying the self-hosted,linux labels.
+    runs-on: ${{ inputs.profile == 'full' && fromJSON('["self-hosted","linux"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 240
+    steps:
+      - name: Reclaim disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY" /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout source fork
+        run: |
+          git clone --depth 1 --branch "${{ inputs.upstream_ref }}" \
+            --recurse-submodules --shallow-submodules \
+            https://github.com/wisdom131-max/blender_for_android.git src
+          cd src && git log -1 --format='%H %s'
+
+      - name: Apply project patches
+        run: |
+          cd src
+          for p in "$GITHUB_WORKSPACE"/patches/*.patch; do
+            [ -e "$p" ] || continue
+            echo "applying $(basename "$p")"
+            git apply -v "$p" || exit 1
+          done
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build meson pkgconf patchelf \
+            nasm yasm autoconf automake libtool libtool-bin bison flex gperf texinfo \
+            curl wget git git-lfs zip unzip xz-utils bzip2 rsync file \
+            libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
+            libreadline-dev libncurses-dev uuid-dev tk-dev
+          echo "ANDROID_HOST_CC=$(command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
+          echo "ANDROID_HOST_CXX=$(command -v g++-15 || command -v g++)" >> "$GITHUB_ENV"
+
+      - name: Android SDK and NDK
+        run: |
+          curl -sL -o /tmp/clt.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          unzip -q /tmp/clt.zip -d /tmp/clt
+          mv /tmp/clt/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SM" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
+          "$SM" --sdk_root="$ANDROID_HOME" "ndk;$ANDROID_NDK_VERSION" "platform-tools" \
+            "build-tools;35.0.1" "platforms;android-35"
+
+      - name: Host python 3.13
+        working-directory: src
+        run: bash build_files/android/deps/build.sh python
+
+      - name: Dependency tree
+        working-directory: src
+        run: |
+          if [ "${{ inputs.profile }}" = "lite" ]; then
+            bash build_files/android/deps/build.sh \
+              zlib zstd deflate imath fmt tbb openexr png pugixml jpeg brotli \
+              freetype harfbuzz webp tiff openjpeg expat yamlcpp pystring \
+              minizipng opencolorio robinmap openimageio sqlite libffi openssl \
+              lzma bzip2 python eigen sse2neon fribidi vulkan_headers \
+              meshoptimizer shaderc
+          else
+            echo "full dependency list is ANDROID_BUILD_GUIDE.md section 7 (four stages)"; exit 1
+          fi
+
+      - name: Build APK
+        working-directory: src
+        env:
+          BLENDER_ANDROID_FLAVOUR: -ci
+          BLENDER_ANDROID_APPLICATION_ID: org.blender.blender.ci
+          BLENDER_ANDROID_DEBUGGABLE: "1"
+        run: |
+          PYHOST="$(find "$BUILD_BASE" -path '*python-host-install/bin/python3*' -type f | head -1)"
+          export PATH="$(dirname "$PYHOST"):$PATH"
+          bash build_files/android/build_apk.sh ${{ inputs.profile }}
+          ls -lh android_apk_stage_*/*.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blender-android-${{ inputs.profile }}-apk
+          path: src/android_apk_stage_*/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Attach APK to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: src/android_apk_stage_*/*.apk

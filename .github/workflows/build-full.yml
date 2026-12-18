@@ -24,6 +24,8 @@ env:
   ANDROID_API: "31"
   ANDROID_TARGET_API: "34"
   ANDROID_NDK_VERSION: 28.2.13676358
+  ANDROID_NDK_ROOT: ${{ github.workspace }}/android-sdk/ndk/28.2.13676358
+  ANDROID_NDK_HOME: ${{ github.workspace }}/android-sdk/ndk/28.2.13676358
   ANDROID_HOME: ${{ github.workspace }}/android-sdk
   BUILD_BASE: ${{ github.workspace }}/deps
   CMAKE_BUILD_PARALLEL_LEVEL: "4"
@@ -43,8 +45,12 @@ jobs:
 
       - name: Add swap
         run: |
-          sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile
-          sudo mkswap /swapfile && sudo swapon /swapfile
+          sudo swapoff -a || true
+          sudo rm -f /swapfile || true
+          sudo dd if=/dev/zero of=/swapfile bs=1M count=8192 status=none || true
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile || true
+          sudo swapon /swapfile || true
           free -g
 
       - name: Checkout source fork
@@ -72,6 +78,8 @@ jobs:
             libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
             libreadline-dev libncurses-dev uuid-dev tk-dev
           echo "ANDROID_HOST_CC=$(command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
+          echo "CMAKE_MAKE_PROGRAM=$(command -v ninja)" >> "$GITHUB_ENV"
+          echo "PATH=$(dirname "$(command -v ninja)"):$PATH" >> "$GITHUB_ENV"
           echo "ANDROID_HOST_CXX=$(command -v g++-15 || command -v g++)" >> "$GITHUB_ENV"
 
       - name: Android SDK and NDK
@@ -137,8 +145,12 @@ jobs:
 
       - name: Add swap
         run: |
-          sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile
-          sudo mkswap /swapfile && sudo swapon /swapfile
+          sudo swapoff -a || true
+          sudo rm -f /swapfile || true
+          sudo dd if=/dev/zero of=/swapfile bs=1M count=8192 status=none || true
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile || true
+          sudo swapon /swapfile || true
 
       - name: Checkout source fork
         run: |
@@ -162,6 +174,8 @@ jobs:
             libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
             libreadline-dev libncurses-dev uuid-dev tk-dev
           echo "ANDROID_HOST_CC=$(command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
+          echo "CMAKE_MAKE_PROGRAM=$(command -v ninja)" >> "$GITHUB_ENV"
+          echo "PATH=$(dirname "$(command -v ninja)"):$PATH" >> "$GITHUB_ENV"
           echo "ANDROID_HOST_CXX=$(command -v g++-15 || command -v g++)" >> "$GITHUB_ENV"
 
       - name: Android SDK and NDK

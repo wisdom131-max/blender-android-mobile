@@ -42,7 +42,10 @@ def _native_lib_dirs():
 
 
 def find_sculta():
-    override = bpy.context.preferences.addons[__package__].preferences.binary_path
+    try:
+        override = bpy.context.preferences.addons[__package__].preferences.binary_path
+    except KeyError:  # preferences not created yet on a cold start
+        override = ""
     candidates = [override, os.environ.get("SCULTA_BIN", "")]
     for d in _native_lib_dirs():
         candidates += [os.path.join(d, "libsculta.so"), os.path.join(d, "sculta")]

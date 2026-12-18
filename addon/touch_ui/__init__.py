@@ -33,6 +33,7 @@ def _prefs(context):
 
 
 class TOUCH_PG_settings(bpy.types.PropertyGroup):
+    keyboard_shown: bpy.props.BoolProperty(name="Keyboard shown", default=True)
     ui_scale: FloatProperty(
         name="UI scale", default=DEFAULT_UI_SCALE, min=0.8, max=1.6, step=5,
         description="Overall interface size. 1.0 is Blender's default",
@@ -136,6 +137,51 @@ class TOUCH_OT_quick_add(bpy.types.Operator):
         return context.window_manager.invoke_search_popup(self)
 
 
+def _settings(context):
+    scene = getattr(context, "scene", None)
+    if scene is None or not hasattr(scene, "touch_ui"):
+        return type("_Fallback", (), {"keyboard_shown": True})()
+    return scene.touch_ui
+
+
+class TOUCH_OT_keyboard(bpy.types.Operator):
+    """Show or hide Blender's own on-screen keyboard (it can send Ctrl, Shift and Alt)"""
+    bl_idname = "touch.keyboard_toggle"
+    bl_label = "Show / Hide Keyboard"
+    bl_options = {"REGISTER"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.window is not None
+
+    def execute(self, context):
+        try:
+            bpy.ops.wm.virtual_keyboard_toggle()
+        except Exception:
+            self.report({"WARNING"}, "This build has no built-in keyboard")
+            return {"CANCELLED"}
+        prefs = _settings(context)
+        prefs.keyboard_shown = not prefs.keyboard_shown
+        self.report({"INFO"}, "Keyboard shown" if prefs.keyboard_shown else "Keyboard hidden")
+        return {"FINISHED"}
+
+
+class TOUCH_OT_use_system_keyboard(bpy.types.Operator):
+    """Send text fields to your phone keyboard instead of Blender's own"""
+    bl_idname = "touch.system_keyboard"
+    bl_label = "Use Phone Keyboard"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        try:
+            bpy.ops.wm.virtual_keyboard_toggle()
+        except Exception:
+            pass
+        _settings(context).keyboard_shown = False
+        self.report({"INFO"}, "Phone keyboard will be used; tap again to bring Blender's back")
+        return {"FINISHED"}
+
+
 class TOUCH_PT_panel(bpy.types.Panel):
     bl_label = "Touch"
     bl_space_type = 'VIEW_3D'
@@ -146,6 +192,14 @@ class TOUCH_PT_panel(bpy.types.Panel):
         prefs = _prefs(context)
         scale = prefs.button_scale if prefs else DEFAULT_BUTTON_SCALE
         layout = self.layout
+
+        box = layout.box()
+        box.label(text="Keyboard", icon="CONSOLE")
+        row = box.row(align=True)
+        row.scale_y = 1.55
+        row.operator("touch.keyboard_toggle", icon="WINDOW")
+        box.operator("touch.system_keyboard", icon="KEYBOARD")
+        box.label(text="Blender's keyboard carries Ctrl/Shift/Alt", icon="INFO")
 
         # Big, thumb-sized rows. scale_y is the honest way to grow a widget in
         # Blender; the buttons keep normal width so the panel stays narrow.
@@ -177,6 +231,8 @@ class TOUCH_PT_panel(bpy.types.Panel):
 
 
 classes = (
+    TOUCH_OT_keyboard,
+    TOUCH_OT_use_system_keyboard,
     TOUCH_PG_settings,
     TOUCH_OT_apply_scale,
     TOUCH_OT_toggle_headers,

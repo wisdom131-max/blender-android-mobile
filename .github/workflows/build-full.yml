@@ -1,14 +1,13 @@
 name: build-full-android-apk
 
 # Full Blender feature set (Cycles, Embree, USD, MaterialX, OpenVDB, Alembic,
-# FFmpeg, OIDN, Rubberband) without OSL/LLVM.
+# FFmpeg, OIDN, Rubberband) with the sculta engine bundled inside, without
+# OSL/LLVM.
 #
 # Why this fits free runners: ANDROID_BUILD_GUIDE.md measures the full tree at
 # ~81 GB, of which LLVM alone is 19 GB and 60 min. android_features_common.cmake
 # already sets WITH_CYCLES_OSL OFF, so LLVM buys nothing here. Dropping it and
 # splitting deps from the APK link keeps every job under a hosted runner's disk.
-#
-# LLVM stays OFF in the fullfast profile. Nothing else is removed.
 
 on:
   workflow_dispatch:
@@ -127,6 +126,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
       - name: Reclaim disk
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
@@ -173,31 +175,23 @@ jobs:
           "$SM" --sdk_root="$ANDROID_HOME" "ndk;$ANDROID_NDK_VERSION" "platform-tools" \
             "build-tools;35.0.1" "platforms;android-35"
 
-      - name: Write the fullfast profile
+      - name: Checkout sculta engine
         run: |
-          cat > src/build_files/android/android_features_fullfast.cmake <<'CMAKE'
-          include(${CMAKE_CURRENT_LIST_DIR}/android_features_common.cmake)
-          set(WITH_CYCLES ON CACHE BOOL "" FORCE)
-          set(WITH_EMBREE ON CACHE BOOL "" FORCE)
-          set(WITH_CODEC_FFMPEG ON CACHE BOOL "" FORCE)
-          set(WITH_USD ON CACHE BOOL "" FORCE)
-          set(WITH_MATERIALX ON CACHE BOOL "" FORCE)
-          set(WITH_OPENVDB ON CACHE BOOL "" FORCE)
-          set(WITH_ALEMBIC ON CACHE BOOL "" FORCE)
-          set(WITH_RUBBERBAND ON CACHE BOOL "" FORCE)
-          set(WITH_OPENIMAGEDENOISE ON CACHE BOOL "" FORCE)
-          set(WITH_DRACO ON CACHE BOOL "" FORCE)
-          set(WITH_GMP ON CACHE BOOL "" FORCE)
-          set(WITH_MOD_FLUID ON CACHE BOOL "" FORCE)
-          set(WITH_MANIFOLD ON CACHE BOOL "" FORCE)
-          set(WITH_LIBMV ON CACHE BOOL "" FORCE)
-          set(WITH_HARU ON CACHE BOOL "" FORCE)
-          set(WITH_FFTW3 ON CACHE BOOL "" FORCE)
-          set(WITH_MOD_OCEANSIM ON CACHE BOOL "" FORCE)
-          set(WITH_CYCLES_PATH_GUIDING ON CACHE BOOL "" FORCE)
-          set(WITH_LLVM OFF CACHE BOOL "" FORCE)
-          CMAKE
-          grep -c "set(WITH" src/build_files/android/android_features_fullfast.cmake
+          git clone --depth 1 https://github.com/wisdom131-max/sculta.git sculta
+          cd sculta && git log -1 --format='%H %s'
+
+      - name: Rust for Android
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cross-compile sculta for arm64
+        run: |
+          bash ci/build-sculta-android.sh sculta src/build_files/android/sculta
+
+      - name: Apply the sculta integration
+        run: |
+          bash ci/apply-integration.sh src
 
       - name: Build APK
         working-directory: src
@@ -210,6 +204,13 @@ jobs:
           bash build_files/android/build_apk.sh fullfast
           ls -lh android_apk_stage_*/*.apk
           df -h /
+
+      - name: Verify the APK carries the engine and the add-on
+        run: |
+          APK="$(ls src/android_apk_stage_*/*.apk | head -1)"
+          unzip -l "$APK" | grep -E "libsculta|sculta_bridge" || {
+            echo "sculta missing from the APK"; exit 1; }
+          unzip -l "$APK" | grep -c "sculta"
 
       - uses: actions/upload-artifact@v4
         with:

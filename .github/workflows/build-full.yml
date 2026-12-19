@@ -117,6 +117,22 @@ jobs:
           rm -rf "$BUILD_BASE"/build/* "$BUILD_BASE"/downloads/* || true
           df -h /
 
+      - name: Bank dependencies after Stage B
+        if: always()
+        run: |
+          cd "$BUILD_BASE"
+          tar -cf deps-fullfast.tar lib
+          gzip -6 -f deps-fullfast.tar
+          split -b 1800M deps-fullfast.tar.gz deps-fullfast.tar.gz.part
+          ls -lh deps-fullfast.tar.gz.part*
+          gh release view deps-fullfast --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create deps-fullfast --repo "$GITHUB_REPOSITORY" \
+              --title "Android dependency tree (fullfast)" \
+              --notes "Prebuilt Android dependencies. Lets an APK-only build skip the dependency compile."
+          gh release upload deps-fullfast --repo "$GITHUB_REPOSITORY" deps-fullfast.tar.gz.part* --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Stage D, numpy, USD, rubberband
         if: steps.depcache.outputs.cache-hit != 'true'
         working-directory: src
@@ -133,6 +149,7 @@ jobs:
           ls "$BUILD_BASE/lib/android_arm64" | tr '\n' ' '
 
       - name: Publish dependency tree for reuse
+        if: always()
         run: |
           cd "$BUILD_BASE"
           tar -cf deps-fullfast.tar lib

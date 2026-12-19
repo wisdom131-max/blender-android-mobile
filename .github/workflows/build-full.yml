@@ -478,7 +478,8 @@ jobs:
 
       - name: Verify the APK and publish it
         run: |
-          APK="$(ls "$BUILD_BASE"/android_apk_stage_*/*.apk | head -1)"
+          APK="$(ls -S "$BUILD_BASE"/android_apk_stage_*/*.apk | head -1)"
+          echo "candidates:"; ls -lS "$BUILD_BASE"/android_apk_stage_*/*.apk
           echo "APK: $APK"
           ls -lh "$APK"
           if unzip -l "$APK" | grep -qE "libsculta|sculta_bridge"; then

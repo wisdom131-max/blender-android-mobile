@@ -62,18 +62,6 @@ jobs:
             https://github.com/wisdom131-max/blender_for_android.git src
           cd src && git log -1 --format='%H %s'
 
-      - name: Fetch prebuilt dependency tree
-        run: |
-          mkdir -p "$BUILD_BASE"
-          cd "$BUILD_BASE"
-          gh release download deps-fullfast --pattern 'deps-fullfast.tar.gz.part*' --dir . --clobber
-          cat deps-fullfast.tar.gz.part* > deps-fullfast.tar.gz
-          tar -xzf deps-fullfast.tar.gz
-          rm -f deps-fullfast.tar.gz*
-          du -sh lib/android_arm64
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Host toolchain
         run: |
           sudo apt-get update
@@ -83,6 +71,7 @@ jobs:
             libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
             libreadline-dev libncurses-dev uuid-dev tk-dev
           sudo apt-get install -y gcc-14 g++-14 || true
+          sudo apt-get install -y libjpeg-dev libpng-dev libtiff-dev libopenexr-dev libfreetype-dev libharfbuzz-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev libssl-dev libffi-dev libepoxy-dev libgl-dev libxi-dev libxxf86vm-dev libxfixes-dev libxrender-dev libxkbcommon-dev libsm-dev libice-dev libsndfile1-dev libboost-dev || true
           echo "CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "ANDROID_HOST_CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "CMAKE_MAKE_PROGRAM=$(command -v ninja)" >> "$GITHUB_ENV"
@@ -150,11 +139,11 @@ jobs:
           gzip -6 -f deps-fullfast.tar
           split -b 1800M deps-fullfast.tar.gz deps-fullfast.tar.gz.part
           ls -lh deps-fullfast.tar.gz.part*
-          gh release view deps-fullfast >/dev/null 2>&1 || \
-            gh release create deps-fullfast \
+          gh release view deps-fullfast --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create deps-fullfast --repo "$GITHUB_REPOSITORY" \
               --title "Android dependency tree (fullfast)" \
               --notes "Prebuilt Android dependencies. Lets an APK-only build skip the dependency compile."
-          gh release upload deps-fullfast deps-fullfast.tar.gz.part* --clobber
+          gh release upload deps-fullfast --repo "$GITHUB_REPOSITORY" deps-fullfast.tar.gz.part* --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -185,6 +174,19 @@ jobs:
           git clone --depth 1 --recurse-submodules --shallow-submodules \
             https://github.com/wisdom131-max/blender_for_android.git src
 
+      - name: Fetch prebuilt dependency tree
+        run: |
+          mkdir -p "$BUILD_BASE"
+          cd "$BUILD_BASE"
+          gh release download deps-fullfast --repo "$GITHUB_REPOSITORY" \
+            --pattern 'deps-fullfast.tar.gz.part*' --dir . --clobber
+          cat deps-fullfast.tar.gz.part* > deps-fullfast.tar.gz
+          tar -xzf deps-fullfast.tar.gz
+          rm -f deps-fullfast.tar.gz*
+          du -sh lib/android_arm64
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Restore dependency cache
         uses: actions/cache/restore@v4
         with:
@@ -202,6 +204,7 @@ jobs:
             libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
             libreadline-dev libncurses-dev uuid-dev tk-dev
           sudo apt-get install -y gcc-14 g++-14 || true
+          sudo apt-get install -y libjpeg-dev libpng-dev libtiff-dev libopenexr-dev libfreetype-dev libharfbuzz-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev libssl-dev libffi-dev libepoxy-dev libgl-dev libxi-dev libxxf86vm-dev libxfixes-dev libxrender-dev libxkbcommon-dev libsm-dev libice-dev libsndfile1-dev libboost-dev || true
           echo "CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "ANDROID_HOST_CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "CMAKE_MAKE_PROGRAM=$(command -v ninja)" >> "$GITHUB_ENV"

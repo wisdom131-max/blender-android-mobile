@@ -9,6 +9,9 @@ name: build-full-android-apk
 # already sets WITH_CYCLES_OSL OFF, so LLVM buys nothing here. Dropping it and
 # splitting deps from the APK link keeps every job under a hosted runner's disk.
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
     inputs:

@@ -41,35 +41,6 @@ NEW_VORBIS = ('  CPPFLAGS="-I$LIBDIR/ogg/include ${CPPFLAGS:-}" \\\n'
               '    autotools_install "$src" vorbis --disable-static --enable-shared --with-ogg="$LIBDIR/ogg"')
 
 
-def patch_vorbis():
-    text = BUILD_SH.read_text(encoding="utf-8")
-    if "CPPFLAGS=\"-I$LIBDIR/ogg/include" in text:
-        print("  deps patch: vorbis ogg flags already set")
-        return
-    if OLD_VORBIS not in text:
-        print("  deps patch: vorbis recipe line not found, skipped")
-        return
-    BUILD_SH.write_text(text.replace(OLD_VORBIS, NEW_VORBIS, 1), encoding="utf-8")
-    print("  deps patch: vorbis now gets ogg headers and libs explicitly")
-
-
-
-
-OLD_OGG = '  autotools_install "$src" ogg --disable-static --enable-shared'
-NEW_OGG = '  autotools_install "$src" ogg'
-
-
-def patch_ogg():
-    text = BUILD_SH.read_text(encoding="utf-8")
-    if OLD_OGG not in text:
-        print("  deps patch: ogg recipe already plain")
-        return
-    BUILD_SH.write_text(text.replace(OLD_OGG, NEW_OGG, 1), encoding="utf-8")
-    print("  deps patch: libogg builds its default static+shared, so its tests link")
-
-
 if __name__ == "__main__":
     rc = main()
-    patch_vorbis()
-    patch_ogg()
     raise SystemExit(rc)

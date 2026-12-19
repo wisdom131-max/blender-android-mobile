@@ -91,3 +91,40 @@ cross-compile + package stages begin, which are entirely uncharted. Soft libs
 host while staying ON for the target, which already breaks the host/target WITH_*
 parity that build_apk.sh's comment asks for. That divergence predates these fixes
 and may matter for generated RNA.
+
+## [2026-12-19 15:0x WAT] — host dependency strategy corrected
+**Commits:** 51667d3 (OIIO + NDK), 3736188 (OCIO source build, abandoned), 6fb6265 (precompiled libs)
+**CI:** #21 failed on OpenColorIO, #22 failed building OCIO, #23 dispatched on 6fb6265
+**Tags:** [BUILD-FIX], [CI]
+
+**What was learned (do not re-derive):**
+1. `openimageio-tools` is required alongside `libopenimageio-dev`. OIIO's exported
+   CMake config imports `iconvert`/`idiff`/`igrep`/`iinfo`/`maketx`/`oiiotool` as
+   targets and hard-fails at configure time if the binaries are absent.
+2. `build_apk.sh` unsets `ANDROID_HOME`/`ANDROID_NDK_ROOT` before sourcing `env.sh`,
+   and `env.sh` then defaults to `$HOME/android-sdk` on Linux. In CI the real SDK is
+   `$GITHUB_WORKSPACE/android-sdk`, so the NDK toolchain resolved to nothing. The
+   preflight now symlinks it and asserts it.
+3. The host stage must NOT be satisfied from apt. `platform_unix.cmake` calls
+   `find_package_wrapper(OpenColorIO 2.3.0 REQUIRED)` with no `WITH_` guard, and
+   Ubuntu 24.04 ships only 2.1.3. Building OCIO from source also fails: OCIO's
+   bundled `Findyaml-cpp.cmake` raises a hard CMake error against noble's
+   yaml-cpp 0.8.0 target naming.
+4. **The correct fix** is the one `build_apk.sh` was already written for: it passes
+   `-DCMAKE_BUILD_RPATH="$REPO_ROOT/lib/linux_x64/tbb/lib"`, so the precompiled
+   library set was always expected to be present. `.gitmodules` pins
+   `lib/linux_x64` to `blender-v5.3-release` via Git LFS, gated by `update = none`.
+   `platform_unix.cmake` auto-detects it as `LIBDIR` because
+   `WITH_LIBS_PRECOMPILED` defaults ON for `UNIX AND NOT APPLE`.
+5. The Android target is unaffected: `CMakeLists.txt:1596` takes the `ANDROID`
+   branch and includes `platform_android.cmake`, so `lib/linux_x64` never reaches
+   the APK build.
+6. Host/target `WITH_*` parity matters: if the host silently disables USD/OpenVDB/
+   Alembic/MaterialX/OIDN, makesrna emits RNA missing those registrations, which is
+   a real feature downgrade in the APK. Do not "fix" host configure by turning
+   features off.
+7. The `deps` job is the owner's design and must stay untouched.
+
+**Files touched:** `.github/workflows/build-full.yml` (apk job only), `AGENTS.md`
+**Next on roadmap:** run #23 result. Host configure has still never completed, so
+cross-compile (`ninja -C "$BUILD" blender`) and APK packaging are uncharted.

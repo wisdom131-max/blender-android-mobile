@@ -126,13 +126,14 @@ jobs:
         run: |
           bash build_files/android/deps/build.sh numpy usd rubberband
           rm -rf "$BUILD_BASE"/build/* "$BUILD_BASE"/downloads/* || true
-          du -sh lib/android_arm64; df -h /
+          du -sh "$BUILD_BASE/lib/android_arm64" 2>/dev/null || true
+          df -h /
 
       - name: Report dependency tree
         working-directory: src
         run: |
-          echo "prefixes: $(ls lib/android_arm64 | wc -l)"
-          ls lib/android_arm64 | tr '\n' ' '
+          echo "prefixes: $(ls "$BUILD_BASE/lib/android_arm64" | wc -l)"
+          ls "$BUILD_BASE/lib/android_arm64" | tr '\n' ' '
 
   apk:
     needs: deps

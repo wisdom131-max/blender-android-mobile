@@ -74,7 +74,7 @@ jobs:
             libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
             libreadline-dev libncurses-dev uuid-dev tk-dev
           sudo apt-get install -y gcc-14 g++-14 || true
-          sudo apt-get install -y libjpeg-dev libpng-dev libtiff-dev libopenexr-dev libfreetype-dev libharfbuzz-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev libssl-dev libffi-dev libepoxy-dev libgl-dev libxi-dev libxxf86vm-dev libxfixes-dev libxrender-dev libxkbcommon-dev libsm-dev libice-dev || true
+          sudo apt-get install -y libjpeg-dev libpng-dev libtiff-dev libopenexr-dev libfreetype-dev libharfbuzz-dev libfmt-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev libssl-dev libffi-dev libepoxy-dev libgl-dev libxi-dev libxxf86vm-dev libxfixes-dev libxrender-dev libxkbcommon-dev libsm-dev libice-dev || true
           echo "CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "ANDROID_HOST_CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "CMAKE_MAKE_PROGRAM=$(command -v ninja)" >> "$GITHUB_ENV"
@@ -226,7 +226,7 @@ jobs:
             libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
             libreadline-dev libncurses-dev uuid-dev tk-dev
           sudo apt-get install -y gcc-14 g++-14 || true
-          sudo apt-get install -y libjpeg-dev libpng-dev libtiff-dev libopenexr-dev libfreetype-dev libharfbuzz-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev libssl-dev libffi-dev libepoxy-dev libgl-dev libxi-dev libxxf86vm-dev libxfixes-dev libxrender-dev libxkbcommon-dev libsm-dev libice-dev || true
+          sudo apt-get install -y libjpeg-dev libpng-dev libtiff-dev libopenexr-dev libfreetype-dev libharfbuzz-dev libfmt-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev libssl-dev libffi-dev libepoxy-dev libgl-dev libxi-dev libxxf86vm-dev libxfixes-dev libxrender-dev libxkbcommon-dev libsm-dev libice-dev || true
           echo "CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "ANDROID_HOST_CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "CMAKE_MAKE_PROGRAM=$(command -v ninja)" >> "$GITHUB_ENV"

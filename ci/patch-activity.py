@@ -176,5 +176,52 @@ def main():
     return 0
 
 
+ROTATION_METHOD = r"""
+  /* ---------------------------------------------------------------------- */
+  /* Orientation handler.                                                    */
+  /*                                                                         */
+  /* The manifest declares orientation and screenSize in configChanges, so    */
+  /* the activity survives a rotation. What does not survive on its own is    */
+  /* the edge-to-edge layout: the insets and the input view keep the size     */
+  /* they had before the turn, which is the black strip and the dead touch    */
+  /* area people hit when they rotate mid-stroke. This is the piece           */
+  /* Prisma3D's OrientationHandler exists for: rebuild the surface at the new */
+  /* dimensions instead of keeping the old buffer.                            */
+  /* ---------------------------------------------------------------------- */
+
+  @Override
+  public void onConfigurationChanged(android.content.res.Configuration config) {
+    super.onConfigurationChanged(config);
+    /* Bars and cutout handling again: rotation clears them on some devices. */
+    enterImmersive();
+    View decor = getWindow().getDecorView();
+    /* Force the decor back to the full display, so a stale measurement from   */
+    /* the previous orientation cannot keep the old buffer size.               */
+    decor.setLayoutParams(new ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    if (inputView != null) {
+      inputView.requestLayout();
+    }
+    decor.requestApplyInsets();
+    decor.postInvalidate();
+  }
+"""
+
+
+def patch_rotation():
+    text = ACTIVITY.read_text(encoding="utf-8")
+    if "onConfigurationChanged" in text:
+        print("  activity patch: rotation handler already present")
+        return
+    end = text.rstrip().rfind("\n}")
+    if end == -1:
+        print("  activity patch: class end not found, rotation skipped")
+        return
+    ACTIVITY.write_text(text[:end] + "\n" + ROTATION_METHOD + text[end:], encoding="utf-8")
+    print("  activity patch: orientation handler added")
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    rc = main()
+    patch_rotation()
+    raise SystemExit(rc)

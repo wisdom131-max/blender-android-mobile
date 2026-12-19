@@ -344,6 +344,60 @@ jobs:
           command -v ninja >/dev/null 2>&1 || { echo "::error::ninja not on PATH"; exit 1; }
           echo "host build prerequisites OK"
 
+      - name: Restore extra dependency cache
+        id: extradeps-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/lib/android_arm64/ktx
+            deps/lib/android_arm64/gmp
+            deps/lib/android_arm64/draco
+            deps/lib/android_arm64/manifold
+          key: android-extradeps-v1-${{ hashFiles('src/build_files/android/deps/build.sh') }}
+
+      - name: Build dependencies the published tree omits
+        working-directory: src
+        run: |
+          # The published deps-fullfast asset was harvested before ktx, gmp, draco
+          # and manifold joined ALL_DEPS in deps/build.sh. Their absence is not
+          # cosmetic, and three of the four fail silently rather than loudly:
+          #
+          #   ktx       hard find_package(Ktx CONFIG REQUIRED) in
+          #             platform_android.cmake — configure stops dead without it.
+          #             This is what killed run #24.
+          #   gmp       silently turns WITH_GMP off, losing the exact boolean
+          #             solver behind the Boolean modifier.
+          #   draco     silently turns WITH_DRACO off, and build_apk.sh builds
+          #             bf_intern_draco_bridge explicitly, so Draco-compressed
+          #             glTF either fails to link or imports as empty meshes.
+          #   manifold  silently turns WITH_MANIFOLD off while the RNA enum still
+          #             advertises the Manifold boolean solver.
+          #
+          # Building them here leaves the owner-designed deps job untouched and
+          # costs minutes instead of the 90 minute full dependency rebuild.
+          missing=()
+          for d in ktx gmp draco manifold; do
+            if [ -d "$BUILD_BASE/lib/android_arm64/$d" ] && [ -n "$(ls -A "$BUILD_BASE/lib/android_arm64/$d" 2>/dev/null)" ]; then
+              echo "$d: already present in the restored tree"
+            else
+              missing+=("$d")
+            fi
+          done
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "all four present, nothing to build"
+            exit 0
+          fi
+          echo "building: ${missing[*]}"
+          bash build_files/android/deps/build.sh "${missing[@]}"
+          for d in "${missing[@]}"; do
+            test -d "$BUILD_BASE/lib/android_arm64/$d" || {
+              echo "::error::$d did not install into $BUILD_BASE/lib/android_arm64"
+              exit 1
+            }
+          done
+          du -sh "$BUILD_BASE/lib/android_arm64"
+          df -h /
+
       - name: Checkout sculta engine
         run: |
           git clone --depth 1 https://github.com/wisdom131-max/sculta.git sculta

@@ -47,6 +47,38 @@ Blender's host configure runs `find_package_wrapper` over the whole feature set,
 
 ## CHANGE LOG
 
+### [2026-12-19 16:26 WAT] — AI Agent: Superagent (Base44)
+**Commit:** 025e76a | **CI Run:** #25 result recorded, #26 dispatched (`refresh_deps=false`)
+**Tags:** [BUILD-FIX], [CI]
+
+**Run #25 outcome:** the previous fix worked. Step 13/14 passed and configure
+printed `Found GMP: .../gmp/lib/libgmp.so` and cleared KTX. Configure then walked
+the whole dependency block and stopped at the last one:
+`platform_android.cmake:328 (find_package_wrapper)` -> `find_package(Ceres REQUIRED)`
+under `WITH_LIBMV`. Ceres is another member of the same root cause (72 recipes in
+ALL_DEPS, 59 in the published asset).
+
+**What was fixed:** replaced the four-lib step with the complete omitted set.
+`android_features_fullfast.cmake` turns ON WITH_LIBMV, WITH_HARU, WITH_FFTW3 and
+WITH_CYCLES_PATH_GUIDING, so the remaining absences were real losses:
+- ceres — hard REQUIRED, libmv (motion tracking, Movie Clip editor)
+- haru — soft, was dropping WITH_HARU
+- fftw3 — soft, was dropping WITH_FFTW3
+- openpgl — soft, was dropping WITH_CYCLES_PATH_GUIDING (render quality)
+plus the Python payload (pip, certifi, remote_asset_python_deps), guarded on a
+host interpreter being present.
+
+Ceres builds first and may fail the step loudly (it is REQUIRED). The soft seven
+emit `::warning::` instead of stopping, so one stubborn recipe cannot mask the
+others. thorvg deliberately excluded (unreferenced by CMake). LLVM still excluded
+(fullfast exists to drop it, WITH_CYCLES_OSL already OFF). Cache key bumped to
+`android-extradeps-v2`, now covering all eight native dirs.
+
+**Files touched:** `.github/workflows/build-full.yml` (apk job only)
+**deps job:** untouched, 12 steps, diff hunks all start at line 356 or later
+**Next step:** watch #26 for the next configure requirement; after configure the
+remaining walls are the arm64 libblender.so compile (~2h on 4 cores) and packaging.
+
 ### [2026-12-19 15:52 WAT] — AI Agent: Superagent (Base44)
 **Commit:** 76ece9b | **CI Run:** #25 (about to be dispatched, `refresh_deps=false`)
 **Tags:** [BUILD-FIX], [CI], [NO-DOWNGRADE]

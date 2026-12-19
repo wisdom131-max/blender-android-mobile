@@ -270,9 +270,15 @@ jobs:
           # platform_android.cmake instead, so this directory never leaks into
           # the APK build.
           #
-          # .gitmodules sets update=none, so opt this one path in explicitly.
-          git config submodule."lib/linux_x64".update checkout
-          git submodule update --init --depth 1 lib/linux_x64
+          # The fork declares lib/linux_x64 in .gitmodules but carries no gitlink
+          # for it in the tree, so `git submodule update` cannot resolve the path
+          # ("pathspec 'lib/linux_x64' did not match any file(s) known to git").
+          # Clone the pinned release branch directly instead.
+          mkdir -p lib
+          git clone --depth 1 --single-branch \
+            --branch blender-v5.3-release \
+            https://projects.blender.org/blender/lib-linux_x64.git \
+            lib/linux_x64
           git -C lib/linux_x64 lfs pull
           for d in opencolorio openimageio embree openvdb usd tbb python; do
             test -d "lib/linux_x64/$d" || {

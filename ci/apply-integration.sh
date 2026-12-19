@@ -135,17 +135,24 @@ python3 - "$SRC" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1]) / "build_files/android/apk/package.sh"
 s = p.read_text()
-anchor = 'cp "$ANDROID_SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" "$JNI/"'
-add = ('\n# sculta engine: Android only executes binaries from the native lib dir\n'
-       'for f in "$REPO_ROOT"/build_files/android/sculta/lib*.so; do\n'
-       '  [ -f "$f" ] && cp "$f" "$JNI/"\n'
-       'done')
-if "libsculta" not in s and anchor in s:
-    s = s.replace(anchor, anchor + add, 1)
+# Stage the engine as late as possible: the packaging script clears the staging
+# directory early and gathers libraries several times, so an early copy can be
+# lost. This runs immediately before the zip that builds the final APK, and it
+# asserts the result instead of failing silently.
+anchor = '( cd "$STAGE" && zip -qr "$OUT" lib )'
+add = ('# sculta engine: Android only executes binaries from the native lib dir\n'
+       'for f in "$REPO_ROOT"/build_files/android/sculta/libsculta*.so; do\n'
+       '  [ -f "$f" ] && cp -f "$f" "$JNI/"\n'
+       'done\n'
+       'if [ ! -f "$JNI/libsculta.so" ]; then\n'
+       '  echo "[apk] WARNING: sculta engine was not staged into $JNI"\n'
+       'fi\n')
+if "libsculta.so" not in s and anchor in s:
+    s = s.replace(anchor, add + anchor, 1)
     p.write_text(s)
-    print("  package.sh: sculta staged")
+    print("  package.sh: sculta staged immediately before packaging")
 else:
-    print("  package.sh: already patched or anchor missing")
+    print("  package.sh: anchor missing or already patched")
 PY
 
 # 6. dependency recipes -------------------------------------------------------

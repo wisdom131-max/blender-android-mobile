@@ -33,6 +33,9 @@ env:
 
 jobs:
   deps:
+    # Dependencies only rebuild when explicitly asked: they are published as a
+    # release asset so an APK-only build skips the 90 minute compile.
+    if: ${{ inputs.refresh_deps == true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -59,15 +62,17 @@ jobs:
             https://github.com/wisdom131-max/blender_for_android.git src
           cd src && git log -1 --format='%H %s'
 
-      - name: Restore dependency cache
-        id: depcache
-        if: ${{ !inputs.refresh_deps }}
-        uses: actions/cache@v4
-        with:
-          path: |
-            src/lib/android_arm64
-            deps/work/python-host-install
-          key: ${{ env.DEPS_KEY }}-${{ hashFiles('src/build_files/android/deps/build.sh') }}
+      - name: Fetch prebuilt dependency tree
+        run: |
+          mkdir -p "$BUILD_BASE"
+          cd "$BUILD_BASE"
+          gh release download deps-fullfast --pattern 'deps-fullfast.tar.gz.part*' --dir . --clobber
+          cat deps-fullfast.tar.gz.part* > deps-fullfast.tar.gz
+          tar -xzf deps-fullfast.tar.gz
+          rm -f deps-fullfast.tar.gz*
+          du -sh lib/android_arm64
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Host toolchain
         run: |
@@ -138,8 +143,22 @@ jobs:
           echo "prefixes: $(ls "$BUILD_BASE/lib/android_arm64" | wc -l)"
           ls "$BUILD_BASE/lib/android_arm64" | tr '\n' ' '
 
+      - name: Publish dependency tree for reuse
+        run: |
+          cd "$BUILD_BASE"
+          tar -cf deps-fullfast.tar lib
+          gzip -6 -f deps-fullfast.tar
+          split -b 1800M deps-fullfast.tar.gz deps-fullfast.tar.gz.part
+          ls -lh deps-fullfast.tar.gz.part*
+          gh release view deps-fullfast >/dev/null 2>&1 || \
+            gh release create deps-fullfast \
+              --title "Android dependency tree (fullfast)" \
+              --notes "Prebuilt Android dependencies. Lets an APK-only build skip the dependency compile."
+          gh release upload deps-fullfast deps-fullfast.tar.gz.part* --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   apk:
-    needs: deps
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:

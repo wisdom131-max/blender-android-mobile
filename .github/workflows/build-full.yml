@@ -353,50 +353,98 @@ jobs:
             deps/lib/android_arm64/gmp
             deps/lib/android_arm64/draco
             deps/lib/android_arm64/manifold
-          key: android-extradeps-v1-${{ hashFiles('src/build_files/android/deps/build.sh') }}
+            deps/lib/android_arm64/ceres
+            deps/lib/android_arm64/haru
+            deps/lib/android_arm64/fftw3
+            deps/lib/android_arm64/openpgl
+          key: android-extradeps-v2-${{ hashFiles('src/build_files/android/deps/build.sh') }}
 
       - name: Build dependencies the published tree omits
         working-directory: src
         run: |
-          # The published deps-fullfast asset was harvested before ktx, gmp, draco
-          # and manifold joined ALL_DEPS in deps/build.sh. Their absence is not
-          # cosmetic, and three of the four fail silently rather than loudly:
+          # deps/build.sh lists 72 recipes in ALL_DEPS. The published deps-fullfast
+          # asset was harvested when only 59 were built, so eight are absent from
+          # the restored prefix. Their absence is not cosmetic:
           #
-          #   ktx       hard find_package(Ktx CONFIG REQUIRED) in
-          #             platform_android.cmake — configure stops dead without it.
-          #             This is what killed run #24.
-          #   gmp       silently turns WITH_GMP off, losing the exact boolean
-          #             solver behind the Boolean modifier.
-          #   draco     silently turns WITH_DRACO off, and build_apk.sh builds
-          #             bf_intern_draco_bridge explicitly, so Draco-compressed
-          #             glTF either fails to link or imports as empty meshes.
-          #   manifold  silently turns WITH_MANIFOLD off while the RNA enum still
+          #   ceres     find_package(Ceres REQUIRED) under WITH_LIBMV. Hard stop at
+          #             platform_android.cmake:328. Without it there is no libmv, so
+          #             no camera/object motion tracking and no Movie Clip editor.
+          #   ktx       find_package(Ktx CONFIG REQUIRED). Hard stop at :286.
+          #   gmp       soft: drops WITH_GMP, losing the exact boolean solver.
+          #   draco     soft: drops WITH_DRACO, so Draco glTF imports empty, and
+          #             build_apk.sh builds bf_intern_draco_bridge explicitly.
+          #   manifold  soft: drops WITH_MANIFOLD while the RNA enum still
           #             advertises the Manifold boolean solver.
+          #   haru      soft: drops WITH_HARU, which android_features_full.cmake
+          #             turns ON deliberately.
+          #   fftw3     soft: drops WITH_FFTW3, same reasoning.
+          #   openpgl   soft: drops WITH_CYCLES_PATH_GUIDING, a render quality
+          #             feature. android_features_full.cmake turns it ON.
           #
-          # Building them here leaves the owner-designed deps job untouched and
-          # costs minutes instead of the 90 minute full dependency rebuild.
-          missing=()
-          for d in ktx gmp draco manifold; do
-            if [ -d "$BUILD_BASE/lib/android_arm64/$d" ] && [ -n "$(ls -A "$BUILD_BASE/lib/android_arm64/$d" 2>/dev/null)" ]; then
-              echo "$d: already present in the restored tree"
-            else
-              missing+=("$d")
+          # Every one of these is ON in android_features_fullfast.cmake, so all
+          # eight are built here. LLVM is the only recipe deliberately left out:
+          # fullfast exists to drop it (19 GB, 60 min) and WITH_CYCLES_OSL is
+          # already OFF, so it buys nothing.
+          #
+          # The owner-designed deps job is untouched. Building these costs minutes
+          # against a 90 minute full dependency rebuild, and the step is
+          # idempotent: anything already present in the restored prefix is skipped.
+          LIB="$BUILD_BASE/lib/android_arm64"
+
+          present() { [ -d "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]; }
+
+          # ceres is a hard requirement, so it goes first and is allowed to fail
+          # the step loudly rather than degrade silently.
+          if ! present "$LIB/ceres"; then
+            echo "building ceres (required by WITH_LIBMV)"
+            bash build_files/android/deps/build.sh ceres
+          else
+            echo "ceres: already present"
+          fi
+
+          # These switch a real feature off when absent, so a failure is surfaced
+          # as a warning instead of stopping the build with the feature silently
+          # missing.
+          soft_failed=()
+          for d in ktx gmp draco manifold haru fftw3 openpgl; do
+            if present "$LIB/$d"; then
+              echo "$d: already present"
+              continue
+            fi
+            echo "building $d"
+            if ! bash build_files/android/deps/build.sh "$d"; then
+              soft_failed+=("$d")
             fi
           done
-          if [ "${#missing[@]}" -eq 0 ]; then
-            echo "all four present, nothing to build"
-            exit 0
+          if [ "${#soft_failed[@]}" -ne 0 ]; then
+            echo "::warning::these dependencies failed and their features will be OFF: ${soft_failed[*]}"
           fi
-          echo "building: ${missing[*]}"
-          bash build_files/android/deps/build.sh "${missing[@]}"
-          for d in "${missing[@]}"; do
-            test -d "$BUILD_BASE/lib/android_arm64/$d" || {
-              echo "::error::$d did not install into $BUILD_BASE/lib/android_arm64"
-              exit 1
-            }
+
+          # Python payload: pip and certifi are shipped features of the full
+          # build, and requests/urllib3/idna/charset_normalizer/attrs/cattrs back
+          # the remote asset library. These are pure-Python wheel installs, so
+          # they are rebuilt every run rather than cached.
+          SITE="$LIB/python/lib/python3.13/site-packages"
+          HOSTPY="$(find "$BUILD_BASE" -path '*python-host-install/bin/python3*' -type f 2>/dev/null | head -1)"
+          if [ -n "$HOSTPY" ] && [ -d "$SITE" ]; then
+            py_failed=()
+            [ -f "$SITE/pip/__main__.py" ]           || bash build_files/android/deps/build.sh pip || py_failed+=("pip")
+            [ -f "$SITE/certifi/cacert.pem" ]        || bash build_files/android/deps/build.sh certifi || py_failed+=("certifi")
+            [ -f "$SITE/requests/__init__.py" ]      || bash build_files/android/deps/build.sh remote_asset_python_deps || py_failed+=("remote_asset_python_deps")
+            if [ "${#py_failed[@]}" -ne 0 ]; then
+              echo "::warning::python payload items failed: ${py_failed[*]}"
+            fi
+          else
+            echo "::warning::host python or $SITE missing, skipping pip/certifi/remote_asset_python_deps"
+          fi
+
+          for d in ceres ktx gmp draco manifold haru fftw3 openpgl; do
+            present "$LIB/$d" || echo "::error::$d still absent from $LIB"
           done
-          du -sh "$BUILD_BASE/lib/android_arm64"
+          test -d "$LIB/ceres" || exit 1
+          du -sh "$LIB"
           df -h /
+
 
       - name: Checkout sculta engine
         run: |

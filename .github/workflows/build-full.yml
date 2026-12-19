@@ -148,6 +148,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   apk:
+    needs: deps
+    if: ${{ always() && needs.deps.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:

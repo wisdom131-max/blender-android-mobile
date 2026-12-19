@@ -53,7 +53,23 @@ def patch_vorbis():
     print("  deps patch: vorbis now gets ogg headers and libs explicitly")
 
 
+
+
+OLD_OGG = '  autotools_install "$src" ogg --disable-static --enable-shared'
+NEW_OGG = '  autotools_install "$src" ogg'
+
+
+def patch_ogg():
+    text = BUILD_SH.read_text(encoding="utf-8")
+    if OLD_OGG not in text:
+        print("  deps patch: ogg recipe already plain")
+        return
+    BUILD_SH.write_text(text.replace(OLD_OGG, NEW_OGG, 1), encoding="utf-8")
+    print("  deps patch: libogg builds its default static+shared, so its tests link")
+
+
 if __name__ == "__main__":
     rc = main()
     patch_vorbis()
+    patch_ogg()
     raise SystemExit(rc)

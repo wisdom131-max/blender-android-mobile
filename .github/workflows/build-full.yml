@@ -171,7 +171,6 @@ jobs:
           gh release upload deps-fullfast --repo "$GITHUB_REPOSITORY" deps-fullfast.tar.gz.part* --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
   apk:
     needs: deps
     if: ${{ always() && needs.deps.result != 'failure' }}
@@ -231,7 +230,7 @@ jobs:
             libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
             libreadline-dev libncurses-dev uuid-dev tk-dev
           sudo apt-get install -y gcc-14 g++-14 || true
-          sudo apt-get install -y libvulkan-dev libshaderc-dev glslang-dev spirv-tools libgl1-mesa-dev libglu1-mesa-dev libegl-dev libgles-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxinerama-dev libxi-dev libxxf86vm-dev libxfixes-dev libxrender-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libdecor-0-dev libpulse-dev libasound2-dev libicu-dev libzstd-dev libtbb-dev libwebp-dev libopenjp2-7-dev libyaml-cpp-dev libopenimageio-dev libpugixml-dev libimath-dev libfmt-dev libjpeg-dev libpng-dev libtiff-dev libopenexr-dev libfreetype-dev libharfbuzz-dev libfribidi-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev libssl-dev libffi-dev libepoxy-dev || true
+          sudo apt-get install -y libvulkan-dev libshaderc-dev glslang-dev spirv-tools libgl1-mesa-dev libglu1-mesa-dev libegl-dev libgles-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxinerama-dev libxi-dev libxxf86vm-dev libxfixes-dev libxrender-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libdecor-0-dev libpulse-dev libasound2-dev libicu-dev libzstd-dev libtbb-dev libwebp-dev libopenjp2-7-dev libyaml-cpp-dev libopenimageio-dev openimageio-tools libembree-dev libexpat1-dev liblcms2-dev libpugixml-dev libimath-dev libfmt-dev libjpeg-dev libpng-dev libtiff-dev libopenexr-dev libfreetype-dev libharfbuzz-dev libfribidi-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev libssl-dev libffi-dev libepoxy-dev || true
           echo "CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "ANDROID_HOST_CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "CMAKE_MAKE_PROGRAM=$(command -v ninja)" >> "$GITHUB_ENV"
@@ -244,6 +243,52 @@ jobs:
           echo "CXX=$(command -v g++-14 || command -v g++-15 || command -v g++)" >> "$GITHUB_ENV"
           echo "ANDROID_HOST_CXX=$(command -v g++-14 || command -v g++-15 || command -v g++)" >> "$GITHUB_ENV"
 
+      - name: Cache precompiled host libraries
+        id: hostlibs-cache
+        uses: actions/cache@v4
+        with:
+          path: src/lib/linux_x64
+          key: hostlibs-linux_x64-blender-v5.3-release-v1
+
+      - name: Fetch precompiled host libraries
+        if: steps.hostlibs-cache.outputs.cache-hit != 'true'
+        working-directory: src
+        run: |
+          # lib/linux_x64 is Blender's own precompiled x86_64 dependency set,
+          # pinned by .gitmodules to blender-v5.3-release. platform_unix.cmake
+          # auto-detects it as LIBDIR because WITH_LIBS_PRECOMPILED defaults ON
+          # for UNIX AND NOT APPLE, so the host codegen stage links exactly the
+          # library versions the target expects.
+          #
+          # This is the only way to keep host and target WITH_* in parity without
+          # downgrading features: apt cannot supply it (Ubuntu 24.04 ships
+          # OpenColorIO 2.1.3 while Blender requires >= 2.3.0, and OCIO is an
+          # unguarded REQUIRED in platform_unix.cmake), and disabling features to
+          # suit the host would strip RNA from the generated files.
+          #
+          # The Android configure takes the ANDROID branch and includes
+          # platform_android.cmake instead, so this directory never leaks into
+          # the APK build.
+          #
+          # The fork declares lib/linux_x64 in .gitmodules but carries no gitlink
+          # for it in the tree, so `git submodule update` cannot resolve the path
+          # ("pathspec 'lib/linux_x64' did not match any file(s) known to git").
+          # Clone the pinned release branch directly instead.
+          mkdir -p lib
+          git clone --depth 1 --single-branch \
+            --branch blender-v5.3-release \
+            https://projects.blender.org/blender/lib-linux_x64.git \
+            lib/linux_x64
+          git -C lib/linux_x64 lfs pull
+          for d in opencolorio openimageio embree openvdb usd tbb python; do
+            test -d "lib/linux_x64/$d" || {
+              echo "::error::precompiled host library '$d' missing from lib/linux_x64"
+              exit 1
+            }
+          done
+          du -sh lib/linux_x64
+          df -h /
+
       - name: Android SDK and NDK
         run: |
           curl -sL -o /tmp/clt.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
@@ -254,6 +299,152 @@ jobs:
           yes | "$SM" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
           "$SM" --sdk_root="$ANDROID_HOME" "ndk;$ANDROID_NDK_VERSION" "platform-tools" \
             "build-tools;35.0.1" "platforms;android-35"
+
+      - name: Verify host build prerequisites
+        run: |
+          # build_apk.sh unsets ANDROID_HOME/ANDROID_NDK_ROOT before sourcing
+          # env.sh, and env.sh then falls back to $HOME/android-sdk on Linux.
+          # Point that at the real SDK so the NDK toolchain resolves instead of
+          # warning and then failing in the cross-compile configure.
+          ln -sfn "$ANDROID_HOME" "$HOME/android-sdk"
+          TC="$HOME/android-sdk/ndk/$ANDROID_NDK_VERSION/build/cmake/android.toolchain.cmake"
+          if [ ! -f "$TC" ]; then
+            echo "::error::NDK toolchain missing at $TC"
+            ls -la "$ANDROID_HOME" || true
+            ls -la "$ANDROID_HOME/ndk" || true
+            exit 1
+          fi
+          echo "NDK toolchain: $TC"
+
+          # OpenImageIO's exported CMake config imports its CLI tools as targets
+          # and hard-fails at configure time if the binaries are absent.
+          # libopenimageio-dev does not ship them; openimageio-tools does.
+          missing=""
+          for t in iconvert idiff igrep iinfo maketx oiiotool; do
+            command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::missing OpenImageIO CLI tools:$missing (apt install openimageio-tools)"
+            exit 1
+          fi
+          echo "OpenImageIO CLI tools: present"
+
+          # The host configure relies on Blender's precompiled x86_64 library set
+          # being present, since it supplies OpenColorIO >= 2.3.0 and every other
+          # dependency at the version the target expects.
+          for d in opencolorio openimageio embree openvdb usd; do
+            test -d "src/lib/linux_x64/$d" || {
+              echo "::error::precompiled host library '$d' missing at src/lib/linux_x64"
+              exit 1
+            }
+          done
+          echo "host LIBDIR: src/lib/linux_x64"
+
+          command -v cmake >/dev/null 2>&1 || { echo "::error::cmake not on PATH"; exit 1; }
+          command -v ninja >/dev/null 2>&1 || { echo "::error::ninja not on PATH"; exit 1; }
+          echo "host build prerequisites OK"
+
+      - name: Restore extra dependency cache
+        id: extradeps-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/lib/android_arm64/ktx
+            deps/lib/android_arm64/gmp
+            deps/lib/android_arm64/draco
+            deps/lib/android_arm64/manifold
+            deps/lib/android_arm64/ceres
+            deps/lib/android_arm64/haru
+            deps/lib/android_arm64/fftw3
+            deps/lib/android_arm64/openpgl
+          key: android-extradeps-v2-${{ hashFiles('src/build_files/android/deps/build.sh') }}
+
+      - name: Build dependencies the published tree omits
+        working-directory: src
+        run: |
+          # deps/build.sh lists 72 recipes in ALL_DEPS. The published deps-fullfast
+          # asset was harvested when only 59 were built, so eight are absent from
+          # the restored prefix. Their absence is not cosmetic:
+          #
+          #   ceres     find_package(Ceres REQUIRED) under WITH_LIBMV. Hard stop at
+          #             platform_android.cmake:328. Without it there is no libmv, so
+          #             no camera/object motion tracking and no Movie Clip editor.
+          #   ktx       find_package(Ktx CONFIG REQUIRED). Hard stop at :286.
+          #   gmp       soft: drops WITH_GMP, losing the exact boolean solver.
+          #   draco     soft: drops WITH_DRACO, so Draco glTF imports empty, and
+          #             build_apk.sh builds bf_intern_draco_bridge explicitly.
+          #   manifold  soft: drops WITH_MANIFOLD while the RNA enum still
+          #             advertises the Manifold boolean solver.
+          #   haru      soft: drops WITH_HARU, which android_features_full.cmake
+          #             turns ON deliberately.
+          #   fftw3     soft: drops WITH_FFTW3, same reasoning.
+          #   openpgl   soft: drops WITH_CYCLES_PATH_GUIDING, a render quality
+          #             feature. android_features_full.cmake turns it ON.
+          #
+          # Every one of these is ON in android_features_fullfast.cmake, so all
+          # eight are built here. LLVM is the only recipe deliberately left out:
+          # fullfast exists to drop it (19 GB, 60 min) and WITH_CYCLES_OSL is
+          # already OFF, so it buys nothing.
+          #
+          # The owner-designed deps job is untouched. Building these costs minutes
+          # against a 90 minute full dependency rebuild, and the step is
+          # idempotent: anything already present in the restored prefix is skipped.
+          LIB="$BUILD_BASE/lib/android_arm64"
+
+          present() { [ -d "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]; }
+
+          # ceres is a hard requirement, so it goes first and is allowed to fail
+          # the step loudly rather than degrade silently.
+          if ! present "$LIB/ceres"; then
+            echo "building ceres (required by WITH_LIBMV)"
+            bash build_files/android/deps/build.sh ceres
+          else
+            echo "ceres: already present"
+          fi
+
+          # These switch a real feature off when absent, so a failure is surfaced
+          # as a warning instead of stopping the build with the feature silently
+          # missing.
+          soft_failed=()
+          for d in ktx gmp draco manifold haru fftw3 openpgl; do
+            if present "$LIB/$d"; then
+              echo "$d: already present"
+              continue
+            fi
+            echo "building $d"
+            if ! bash build_files/android/deps/build.sh "$d"; then
+              soft_failed+=("$d")
+            fi
+          done
+          if [ "${#soft_failed[@]}" -ne 0 ]; then
+            echo "::warning::these dependencies failed and their features will be OFF: ${soft_failed[*]}"
+          fi
+
+          # Python payload: pip and certifi are shipped features of the full
+          # build, and requests/urllib3/idna/charset_normalizer/attrs/cattrs back
+          # the remote asset library. These are pure-Python wheel installs, so
+          # they are rebuilt every run rather than cached.
+          SITE="$LIB/python/lib/python3.13/site-packages"
+          HOSTPY="$(find "$BUILD_BASE" -path '*python-host-install/bin/python3*' -type f 2>/dev/null | head -1)"
+          if [ -n "$HOSTPY" ] && [ -d "$SITE" ]; then
+            py_failed=()
+            [ -f "$SITE/pip/__main__.py" ]           || bash build_files/android/deps/build.sh pip || py_failed+=("pip")
+            [ -f "$SITE/certifi/cacert.pem" ]        || bash build_files/android/deps/build.sh certifi || py_failed+=("certifi")
+            [ -f "$SITE/requests/__init__.py" ]      || bash build_files/android/deps/build.sh remote_asset_python_deps || py_failed+=("remote_asset_python_deps")
+            if [ "${#py_failed[@]}" -ne 0 ]; then
+              echo "::warning::python payload items failed: ${py_failed[*]}"
+            fi
+          else
+            echo "::warning::host python or $SITE missing, skipping pip/certifi/remote_asset_python_deps"
+          fi
+
+          for d in ceres ktx gmp draco manifold haru fftw3 openpgl; do
+            present "$LIB/$d" || echo "::error::$d still absent from $LIB"
+          done
+          test -d "$LIB/ceres" || exit 1
+          du -sh "$LIB"
+          df -h /
+
 
       - name: Checkout sculta engine
         run: |
@@ -282,7 +473,7 @@ jobs:
         run: |
           export PATH="$(dirname "$(find "$BUILD_BASE" -path '*python-host-install/bin/python3*' -type f | head -1)"):$PATH"
           bash build_files/android/build_apk.sh fullfast
-          ls -lh android_apk_stage_*/*.apk
+          ls -lh "$BUILD_BASE"/android_apk_stage_*/*.apk || true
           df -h /
 
       - name: Verify the APK and publish it
@@ -298,7 +489,7 @@ jobs:
           gh release view apk-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create apk-latest --repo "$GITHUB_REPOSITORY" \
               --title "Blender Android fullfast, latest APK" \
-              --notes "Signed debug APK built from wisdom131-max/blender-android-mobile."
+              --notes "Signed APK built from wisdom131-max/blender-android-mobile."
           gh release upload apk-latest --repo "$GITHUB_REPOSITORY" "$APK" --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -57,3 +57,37 @@ Blender's host configure runs `find_package_wrapper` over the whole feature set,
 **Files touched:** `.github/workflows/build-full.yml` (apk job only), `AGENTS.md` (new)
 **deps job:** untouched, as instructed.
 **Next on roadmap:** Confirm #21 clears the host codegen stage; fix the next failure in the cross-compile / package stages, which have never been reached in any run; then the 20-run red streak should finally have a green.
+
+### [2026-12-19 15:0x WAT] — AI Agent: Superagent
+**Commit:** 3736188 | **CI Build:** #22 running
+**Tags:** [BUILD-FIX], [HOST-DEPS]
+
+Run #21 result: the preflight passed, so both earlier fixes held (openimageio-tools,
+NDK symlink). It then failed in the same step on a new requirement.
+
+**Root cause, and why this one is different from the previous 15:**
+`build_files/cmake/platform/platform_unix.cmake:458` calls
+`find_package_wrapper(OpenColorIO 2.3.0 REQUIRED)` with **no `if(WITH_...)` guard**.
+Blender 5.3 made OpenColorIO mandatory, so there is no build flag that can turn it
+off for the host stage. Ubuntu 24.04 (noble) ships `libopencolorio-dev` **2.1.3**,
+which is below the required floor, so apt can never satisfy it. This is not another
+missing package.
+
+**Fix:**
+- Build OpenColorIO v2.3.0 from source into `/opt/ocio`, cached by actions/cache
+  under `ocio-2.3.0-host-<os>-v1`.
+- Export `CMAKE_PREFIX_PATH=/opt/ocio` so config-mode `find_package` resolves, and
+  `LD_LIBRARY_PATH=/opt/ocio/lib` because `makesrna` is *executed* during the build
+  and needs the shared library at run time, not just at link time.
+- Added `libembree-dev` (noble ships 4.3.0). `if(WITH_EMBREE) find_package(Embree
+  4.0.0 REQUIRED)` is guarded by a flag that the fullfast profile sets ON, so it
+  would have been the very next hard failure.
+- Preflight now asserts both, so either gap fails in seconds instead of mid-configure.
+
+**Files touched:** .github/workflows/build-full.yml (apk job only)
+**Next on roadmap:** Run #22; if host configure completes, the first ever
+cross-compile + package stages begin, which are entirely uncharted. Soft libs
+(USD, OpenVDB, Alembic, MaterialX, FFmpeg, OIDN) currently silently disable on the
+host while staying ON for the target, which already breaks the host/target WITH_*
+parity that build_apk.sh's comment asks for. That divergence predates these fixes
+and may matter for generated RNA.

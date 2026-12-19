@@ -231,7 +231,7 @@ jobs:
             libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
             libreadline-dev libncurses-dev uuid-dev tk-dev
           sudo apt-get install -y gcc-14 g++-14 || true
-          sudo apt-get install -y libvulkan-dev libshaderc-dev glslang-dev spirv-tools libgl1-mesa-dev libglu1-mesa-dev libegl-dev libgles-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxinerama-dev libxi-dev libxxf86vm-dev libxfixes-dev libxrender-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libdecor-0-dev libpulse-dev libasound2-dev libicu-dev libzstd-dev libtbb-dev libwebp-dev libopenjp2-7-dev libyaml-cpp-dev libopenimageio-dev libpugixml-dev libimath-dev libfmt-dev libjpeg-dev libpng-dev libtiff-dev libopenexr-dev libfreetype-dev libharfbuzz-dev libfribidi-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev libssl-dev libffi-dev libepoxy-dev || true
+          sudo apt-get install -y libvulkan-dev libshaderc-dev glslang-dev spirv-tools libgl1-mesa-dev libglu1-mesa-dev libegl-dev libgles-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxinerama-dev libxi-dev libxxf86vm-dev libxfixes-dev libxrender-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libdecor-0-dev libpulse-dev libasound2-dev libicu-dev libzstd-dev libtbb-dev libwebp-dev libopenjp2-7-dev libyaml-cpp-dev libopenimageio-dev openimageio-tools libpugixml-dev libimath-dev libfmt-dev libjpeg-dev libpng-dev libtiff-dev libopenexr-dev libfreetype-dev libharfbuzz-dev libfribidi-dev libxml2-dev zlib1g-dev libbz2-dev liblzma-dev libssl-dev libffi-dev libepoxy-dev || true
           echo "CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "ANDROID_HOST_CC=$(command -v gcc-14 || command -v gcc-15 || command -v gcc)" >> "$GITHUB_ENV"
           echo "CMAKE_MAKE_PROGRAM=$(command -v ninja)" >> "$GITHUB_ENV"
@@ -254,6 +254,39 @@ jobs:
           yes | "$SM" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
           "$SM" --sdk_root="$ANDROID_HOME" "ndk;$ANDROID_NDK_VERSION" "platform-tools" \
             "build-tools;35.0.1" "platforms;android-35"
+
+      - name: Verify host build prerequisites
+        run: |
+          # build_apk.sh unsets ANDROID_HOME/ANDROID_NDK_ROOT before sourcing
+          # env.sh, and env.sh then falls back to $HOME/android-sdk on Linux.
+          # Point that at the real SDK so the NDK toolchain resolves instead of
+          # warning and then failing in the cross-compile configure.
+          ln -sfn "$ANDROID_HOME" "$HOME/android-sdk"
+          TC="$HOME/android-sdk/ndk/$ANDROID_NDK_VERSION/build/cmake/android.toolchain.cmake"
+          if [ ! -f "$TC" ]; then
+            echo "::error::NDK toolchain missing at $TC"
+            ls -la "$ANDROID_HOME" || true
+            ls -la "$ANDROID_HOME/ndk" || true
+            exit 1
+          fi
+          echo "NDK toolchain: $TC"
+
+          # OpenImageIO's exported CMake config imports its CLI tools as targets
+          # and hard-fails at configure time if the binaries are absent.
+          # libopenimageio-dev does not ship them; openimageio-tools does.
+          missing=""
+          for t in iconvert idiff igrep iinfo maketx oiiotool; do
+            command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::missing OpenImageIO CLI tools:$missing (apt install openimageio-tools)"
+            exit 1
+          fi
+          echo "OpenImageIO CLI tools: present"
+
+          command -v cmake >/dev/null 2>&1 || { echo "::error::cmake not on PATH"; exit 1; }
+          command -v ninja >/dev/null 2>&1 || { echo "::error::ninja not on PATH"; exit 1; }
+          echo "host build prerequisites OK"
 
       - name: Checkout sculta engine
         run: |

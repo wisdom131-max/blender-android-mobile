@@ -158,4 +158,45 @@ PY
 # 6. dependency recipes -------------------------------------------------------
 python3 "$HERE/patch-deps.py" "$SRC"
 
+
+# 7. graphics backend ---------------------------------------------------------
+# platform_android.cmake builds Vulkan only and turns OpenGL off. On phones with
+# no Vulkan driver (the TECNO KL4 loads only the loader, never a vendor ICD) the
+# backend falls back to the dummy one, whose storage buffer allocation returns
+# null, and Blender dies at startup in DebugDraw::reset(). Build the OpenGL ES
+# backend instead, and null-guard the storage buffer update so a backend problem
+# can never take the whole app down again.
+python3 - "$SRC" <<'PYEOF'
+import pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+changed = []
+
+cmake = root / "build_files/cmake/platform/platform_android.cmake"
+if cmake.exists():
+    text = cmake.read_text()
+    pairs = [
+        ("set(WITH_VULKAN_BACKEND ON)", "set(WITH_VULKAN_BACKEND OFF)"),
+        ("set(WITH_OPENGL_BACKEND OFF)", "set(WITH_OPENGL_BACKEND ON)"),
+    ]
+    for old, new in pairs:
+        if old in text:
+            text = text.replace(old, new, 1)
+            changed.append(new)
+    cmake.write_text(text)
+
+wrapper = root / "source/blender/draw/intern/DRW_gpu_wrapper.hh"
+if wrapper.exists():
+    text = wrapper.read_text()
+    old = "    GPU_storagebuf_update(ssbo_, this->data_);"
+    new = ("    if (ssbo_ != nullptr) {\n"
+           "      GPU_storagebuf_update(ssbo_, this->data_);\n"
+           "    }")
+    if old in text:
+        wrapper.write_text(text.replace(old, new, 1))
+        changed.append("storage buffer null guard")
+
+print("  graphics: " + (", ".join(changed) if changed else "already configured"))
+PYEOF
+
 echo "integration applied to $SRC"

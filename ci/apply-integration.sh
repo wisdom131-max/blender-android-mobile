@@ -334,4 +334,78 @@ if vk.exists():
 print("  graphics: " + (", ".join(changed) if changed else "already patched"))
 PYEOF
 
+
+# 8. GHOST Vulkan device selection -------------------------------------------
+# GHOST has its own device selection with its own strict checks, separate from the
+# GPU backend. It rejected every real mobile GPU twice over: a by-name extension
+# check that fails once those extensions are core, and the geometry shader
+# requirement Mali cannot meet. When it rejected everything it handed the backend a
+# null physical device, which crashes inside libvulkan the first time it is used.
+python3 - "$SRC" <<'PYEOF'
+import pathlib, sys
+
+ctx = pathlib.Path(sys.argv[1]) / "intern/ghost/intern/GHOST_ContextVK.cc"
+if not ctx.exists():
+    print("  ghost vk: file missing")
+    raise SystemExit(0)
+
+text = ctx.read_text()
+changed = []
+
+ext_old = """      if (!device_vk.extensions.is_supported(required_extensions)) {
+        continue;
+      }"""
+ext_new = """#ifdef __ANDROID__
+      /* Mobile drivers stop advertising extensions once they are core, so a strict
+       * by-name check rejects every real GPU. Swapchain is never core and is the only
+       * one the surface needs; the rest are enabled when the driver offers them. */
+      if (!device_vk.extensions.is_supported(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+        continue;
+      }
+#else
+      if (!device_vk.extensions.is_supported(required_extensions)) {
+        continue;
+      }
+#endif"""
+if ext_old in text:
+    text = text.replace(ext_old, ext_new, 1)
+    changed.append("relaxed extension check")
+
+geo_old = """      if (
+#ifndef __APPLE__
+          !device_vk.features.features.geometryShader ||
+#endif"""
+geo_new = """      if (
+#if !defined(__APPLE__) && !defined(__ANDROID__)
+          !device_vk.features.features.geometryShader ||
+#endif"""
+if geo_old in text:
+    text = text.replace(geo_old, geo_new, 1)
+    changed.append("geometry shader relaxed")
+
+fb_old = """    if (fallback_physical_device == VK_NULL_HANDLE) {
+      CLOG_ERROR(&LOG, "No suitable Vulkan Device found!");
+      return GHOST_kFailure;
+    }"""
+fb_new = """    if (fallback_physical_device == VK_NULL_HANDLE) {
+#ifdef __ANDROID__
+      /* Never hand the caller a null handle: that crashes inside libvulkan the moment
+       * the backend asks the device anything. Take the first enumerated device. */
+      if (device_count > 0) {
+        vk_physical_device = physical_devices[0];
+        CLOG_WARN(&LOG, "No Vulkan device met every requirement, using the first one.");
+        return GHOST_kSuccess;
+      }
+#endif
+      CLOG_ERROR(&LOG, "No suitable Vulkan Device found!");
+      return GHOST_kFailure;
+    }"""
+if fb_old in text:
+    text = text.replace(fb_old, fb_new, 1)
+    changed.append("null-handle fallback")
+
+ctx.write_text(text)
+print("  ghost vk: " + (", ".join(changed) if changed else "already patched"))
+PYEOF
+
 echo "integration applied to $SRC"

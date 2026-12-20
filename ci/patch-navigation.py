@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""Prisma3D-style navigation, a scroll gesture and a render wake service.
+
+Four changes, all idempotent:
+
+1. Three-finger drag becomes a scroll wheel. Two fingers already pan and orbit,
+   so the third finger was only duplicating a pan, and a long menu had no way to
+   scroll at all: dragging one selected whatever the finger lifted on.
+
+2. A hold that then moves grabs the selection and carries it with the finger
+   (G, the Move operator). A hold that lifts without moving still opens the
+   context menu, so nothing is lost.
+
+3. A foreground service keeps a render alive when the app leaves the screen and
+   shows it with the app's own Blender icon. Termux does the same thing with its
+   own logo; the icon here is the launcher icon, not Termux's.
+
+4. A Box select button in the Touch panel, for selecting everything inside a
+   rectangle.
+"""
+import pathlib
+import sys
+
+SRC = pathlib.Path(sys.argv[1])
+GHOST = SRC / "intern/ghost/intern/GHOST_SystemAndroid.cc"
+HEADER = SRC / "intern/ghost/intern/GHOST_SystemAndroid.hh"
+ADDON = SRC / "scripts/addons/touch_ui/__init__.py"
+JAVA_DIR = SRC / "build_files/android/apk/app/src/main/java/org/blender/blender"
+MANIFEST = SRC / "build_files/android/apk/app/src/main/AndroidManifest.xml"
+
+SERVICE_JAVA = '''package org.blender.blender;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+
+/**
+ * Keeps a render running after the app leaves the screen.
+ *
+ * The notification is the price Android charges for background work, and it
+ * carries this app's own icon. Everything is defensive: a phone that refuses
+ * the foreground promotion still gets the wake locks, and a phone that refuses
+ * the locks still gets the notification.
+ */
+public class BlenderWakeService extends Service {
+
+  private static final String CHANNEL_ID = "blender_render";
+  private static final int NOTIFICATION_ID = 4711;
+
+  private PowerManager.WakeLock wakeLock;
+  private WifiManager.WifiLock wifiLock;
+
+  @Override
+  public IBinder onBind(Intent intent) {
+    return null;
+  }
+
+  @Override
+  public int onStartCommand(Intent intent, int flags, int startId) {
+    createChannel();
+    Notification notification = buildNotification();
+    try {
+      if (Build.VERSION.SDK_INT >= 34) {
+        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+      }
+      else {
+        startForeground(NOTIFICATION_ID, notification);
+      }
+    }
+    catch (Throwable ignored) {
+      try {
+        startForeground(NOTIFICATION_ID, notification);
+      }
+      catch (Throwable alsoIgnored) {
+        /* Notification refused; the locks below still matter. */
+      }
+    }
+    acquireLocks();
+    return START_STICKY;
+  }
+
+  private void createChannel() {
+    if (Build.VERSION.SDK_INT < 26) {
+      return;
+    }
+    try {
+      NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+      NotificationChannel channel = new NotificationChannel(
+          CHANNEL_ID, "Rendering", NotificationManager.IMPORTANCE_LOW);
+      channel.setDescription("Shown while Blender is working");
+      channel.setShowBadge(false);
+      manager.createNotificationChannel(channel);
+    }
+    catch (Throwable ignored) {
+    }
+  }
+
+  private Notification buildNotification() {
+    Intent open = new Intent(this, BlenderActivity.class);
+    open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+    int flags = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
+    PendingIntent pending = PendingIntent.getActivity(this, 0, open, flags);
+
+    Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+        ? new Notification.Builder(this, CHANNEL_ID)
+        : new Notification.Builder(this);
+    builder.setContentTitle("Blender is working")
+        .setContentText("Your render keeps running in the background")
+        .setSmallIcon(R.drawable.ic_launcher)
+        .setContentIntent(pending)
+        .setOngoing(true)
+        .setShowWhen(false);
+    return builder.build();
+  }
+
+  private void acquireLocks() {
+    try {
+      if (wakeLock == null) {
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "blender:render");
+        wakeLock.setReferenceCounted(false);
+      }
+      if (!wakeLock.isHeld()) {
+        wakeLock.acquire();
+      }
+    }
+    catch (Throwable ignored) {
+    }
+    try {
+      if (wifiLock == null) {
+        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "blender:download");
+        wifiLock.setReferenceCounted(false);
+      }
+      if (!wifiLock.isHeld()) {
+        wifiLock.acquire();
+      }
+    }
+    catch (Throwable ignored) {
+    }
+  }
+
+  private void releaseLocks() {
+    try {
+      if (wakeLock != null && wakeLock.isHeld()) {
+        wakeLock.release();
+      }
+    }
+    catch (Throwable ignored) {
+    }
+    try {
+      if (wifiLock != null && wifiLock.isHeld()) {
+        wifiLock.release();
+      }
+    }
+    catch (Throwable ignored) {
+    }
+  }
+
+  @Override
+  public void onDestroy() {
+    releaseLocks();
+    try {
+      stopForeground(true);
+    }
+    catch (Throwable ignored) {
+    }
+    super.onDestroy();
+  }
+}
+'''
+
+
+def patch_header():
+    text = HEADER.read_text(encoding="utf-8")
+    if "touch_scroll_active_" in text:
+        print("  nav patch: header already has the scroll fields")
+        return
+    anchor = "  int32_t touch_three_x_, touch_three_y_;\n"
+    if anchor not in text:
+        print("  nav patch: header anchor missing, skipped")
+        return
+    extra = (
+        "  /* Three-finger drag is the scroll wheel. Two fingers already cover pan and orbit, so\n"
+        "   * the third one is free, and without it a long menu could only be dragged, which\n"
+        "   * selects whatever the finger lifts on. */\n"
+        "  bool touch_scroll_active_ = false;\n"
+        "  int32_t touch_scroll_last_y_ = 0;\n"
+        "  float touch_scroll_accum_ = 0.0f;\n"
+        "  /* A hold that then moves grabs the selection instead of opening a menu. */\n"
+        "  bool touch_hold_ready_ = false;\n"
+    )
+    text = text.replace(anchor, anchor + extra, 1)
+    key_anchor = "  void touchSendShift(bool down);\n"
+    if key_anchor in text:
+        text = text.replace(
+            key_anchor,
+            key_anchor + "  /* Press and release a key, for gestures that stand in for shortcuts. */\n"
+                         "  void touchSendKey(GHOST_TKey key);\n",
+            1)
+    HEADER.write_text(text, encoding="utf-8")
+    print("  nav patch: header updated")
+
+
+def patch_ghost():
+    text = GHOST.read_text(encoding="utf-8")
+    changed = []
+
+    if "TOUCH_SCROLL_STEP_PX" not in text:
+        anchor = "static constexpr float GESTURE_DECIDE_PX = 24.0f;\n"
+        if anchor in text:
+            text = text.replace(
+                anchor,
+                anchor +
+                "/* How far a three-finger drag travels per wheel notch. Roughly a fingertip width,\n"
+                " * so a short drag moves a list a line or two rather than flinging it. */\n"
+                "static constexpr float TOUCH_SCROLL_STEP_PX = 48.0f;\n",
+                1)
+            changed.append("scroll step")
+
+    if "void GHOST_SystemAndroid::touchSendKey" not in text:
+        anchor = "void GHOST_SystemAndroid::touchSendFullArea()\n"
+        if anchor in text:
+            text = text.replace(
+                anchor,
+                "void GHOST_SystemAndroid::touchSendKey(GHOST_TKey key)\n"
+                "{\n"
+                "  const uint64_t time = getMilliSeconds();\n"
+                "  pushEvent(std::make_unique<GHOST_EventKey>(time, GHOST_kEventKeyDown, window_, key, false));\n"
+                "  pushEvent(std::make_unique<GHOST_EventKey>(time, GHOST_kEventKeyUp, window_, key, false));\n"
+                "}\n\n" + anchor,
+                1)
+            changed.append("key helper")
+
+    # 1. hold that then moves grabs the selection
+    old_long = """  /* Held in place long enough: emit a right-click instead. */
+  touch_pending_ = false;
+  touchSendButton(GHOST_kButtonMaskRight, GHOST_kEventButtonDown);
+}"""
+    new_long = """  /* Held in place long enough. Whether that is a context menu or the start of a grab is
+   * only known on the next movement, so the press is held rather than decided here: a finger
+   * that stays put and lifts gets the menu, a finger that then travels grabs what is selected
+   * and carries it. */
+  touch_pending_ = false;
+  touch_hold_ready_ = true;
+}"""
+    if old_long in text:
+        text = text.replace(old_long, new_long, 1)
+        changed.append("hold to grab")
+
+    # 2. the move path: grab when a hold travels
+    old_move = """    case AMOTION_EVENT_ACTION_MOVE:
+      /* Moving past the slop means a drag, which is always the left button. */"""
+    new_move = """    case AMOTION_EVENT_ACTION_MOVE:
+      /* A hold that travels grabs the selection and lets the finger carry it. G is Blender's
+       * Move, so this is the same modal transform a keyboard would start. */
+      if (touch_hold_ready_ &&
+          (abs(x - touch_down_x_) > TOUCH_SLOP_PX || abs(y - touch_down_y_) > TOUCH_SLOP_PX))
+      {
+        touch_hold_ready_ = false;
+        pushEvent(std::make_unique<GHOST_EventCursor>(getMilliSeconds(),
+                                                      GHOST_kEventCursorMove,
+                                                      window_,
+                                                      touch_down_x_,
+                                                      touch_down_y_,
+                                                      GHOST_TABLET_DATA_NONE));
+        touchSendKey(GHOST_kKeyG);
+        touchSendButton(GHOST_kButtonMaskLeft, GHOST_kEventButtonDown);
+        pushEvent(std::make_unique<GHOST_EventCursor>(
+            getMilliSeconds(), GHOST_kEventCursorMove, window_, x, y, GHOST_TABLET_DATA_NONE));
+        return 1;
+      }
+      /* Moving past the slop means a drag, which is always the left button. */"""
+    if old_move in text and "A hold that travels grabs" not in text:
+        text = text.replace(old_move, new_move, 1)
+        changed.append("grab on move")
+
+    # 3. release: a hold that never moved is the context menu
+    old_up = """    case AMOTION_EVENT_ACTION_UP:
+    case AMOTION_EVENT_ACTION_CANCEL:
+      /* Released before the long-press elapsed: a plain tap, press and release. */
+      if (touch_pending_) {"""
+    new_up = """    case AMOTION_EVENT_ACTION_UP:
+    case AMOTION_EVENT_ACTION_CANCEL:
+      /* A hold that never moved is the context menu. */
+      if (touch_hold_ready_) {
+        touch_hold_ready_ = false;
+        if (action != AMOTION_EVENT_ACTION_CANCEL) {
+          touchSendButton(GHOST_kButtonMaskRight, GHOST_kEventButtonDown);
+          touchSendButton(GHOST_kButtonMaskRight, GHOST_kEventButtonUp);
+        }
+        return 1;
+      }
+      /* Released before the long-press elapsed: a plain tap, press and release. */
+      if (touch_pending_) {"""
+    if old_up in text and "A hold that never moved is the context menu." not in text:
+        text = text.replace(old_up, new_up, 1)
+        changed.append("menu on release")
+
+    # 4. three fingers scroll instead of duplicating the pan
+    old_three = """        touch_three_pending_ = false;
+        /* Press where the fingers landed, for the same reason the one-finger drag does: the
+         * press position is what the operator measures the drag from. */
+        pushEvent(std::make_unique<GHOST_EventCursor>(getMilliSeconds(),
+                                                      GHOST_kEventCursorMove,
+                                                      window_,
+                                                      touch_three_x_,
+                                                      touch_three_y_,
+                                                      GHOST_TABLET_DATA_NONE));
+        /* Shift goes down before the button: a keymap item is matched against the modifiers
+         * the press itself carries, so pressing it afterwards would still select the orbit
+         * binding. */
+        touchSendShift(true);
+        touchSendButton(GHOST_kButtonMaskMiddle, GHOST_kEventButtonDown);
+        touch_pan_active_ = true;
+        pushEvent(std::make_unique<GHOST_EventCursor>(
+            getMilliSeconds(), GHOST_kEventCursorMove, window_, x, y, GHOST_TABLET_DATA_NONE));"""
+    new_three = """        touch_three_pending_ = false;
+        /* Three fingers scroll. Two fingers already orbit and pan, so a third one spent on a
+         * second kind of pan bought nothing, while a long menu had no way to scroll at all. */
+        touch_scroll_active_ = true;
+        touch_scroll_last_y_ = touch_three_y_;
+        touch_scroll_accum_ = 0.0f;"""
+    if old_three in text:
+        text = text.replace(old_three, new_three, 1)
+        changed.append("three-finger scroll start")
+
+    # emit the wheel notches while the fingers travel
+    old_cursor = """    if (action == AMOTION_EVENT_ACTION_POINTER_UP || action == AMOTION_EVENT_ACTION_UP ||
+        action == AMOTION_EVENT_ACTION_CANCEL)
+    {
+      if (touch_three_pending_ && action != AMOTION_EVENT_ACTION_CANCEL &&
+          getMilliSeconds() - touch_three_time_ <= TOUCH_THREE_TAP_MS)
+      {
+        touchSendFullArea();
+      }
+      touch_three_pending_ = false;
+      touchEndPan();
+    }"""
+    new_cursor = """    if (touch_scroll_active_ && action == AMOTION_EVENT_ACTION_MOVE) {
+      touch_scroll_accum_ += float(y - touch_scroll_last_y_);
+      touch_scroll_last_y_ = y;
+      while (touch_scroll_accum_ >= TOUCH_SCROLL_STEP_PX) {
+        pushEvent(std::make_unique<GHOST_EventWheel>(
+            getMilliSeconds(), window_, GHOST_kEventWheelAxisVertical, 1));
+        touch_scroll_accum_ -= TOUCH_SCROLL_STEP_PX;
+      }
+      while (touch_scroll_accum_ <= -TOUCH_SCROLL_STEP_PX) {
+        pushEvent(std::make_unique<GHOST_EventWheel>(
+            getMilliSeconds(), window_, GHOST_kEventWheelAxisVertical, -1));
+        touch_scroll_accum_ += TOUCH_SCROLL_STEP_PX;
+      }
+    }
+
+    if (action == AMOTION_EVENT_ACTION_POINTER_UP || action == AMOTION_EVENT_ACTION_UP ||
+        action == AMOTION_EVENT_ACTION_CANCEL)
+    {
+      if (touch_three_pending_ && action != AMOTION_EVENT_ACTION_CANCEL &&
+          getMilliSeconds() - touch_three_time_ <= TOUCH_THREE_TAP_MS)
+      {
+        touchSendFullArea();
+      }
+      touch_three_pending_ = false;
+      touch_scroll_active_ = false;
+    }"""
+    if old_cursor in text:
+        text = text.replace(old_cursor, new_cursor, 1)
+        changed.append("wheel notches")
+
+    # dropping back to two fingers ends the scroll
+    old_drop = """  touch_three_pending_ = false;
+  touchEndPan();"""
+    new_drop = """  touch_three_pending_ = false;
+  touch_scroll_active_ = false;"""
+    if old_drop in text:
+        text = text.replace(old_drop, new_drop, 1)
+        changed.append("scroll end")
+
+    if changed:
+        GHOST.write_text(text, encoding="utf-8")
+    print("  nav patch: ghost " + (", ".join(changed) if changed else "already patched"))
+
+
+def patch_addon():
+    if not ADDON.exists():
+        print("  nav patch: touch add-on missing, skipped")
+        return
+    text = ADDON.read_text(encoding="utf-8")
+    if "TOUCH_OT_box_select" in text:
+        print("  nav patch: box select already present")
+        return
+    op = '''
+class TOUCH_OT_box_select(bpy.types.Operator):
+    bl_idname = "touch.box_select"
+    bl_label = "Box select"
+    bl_description = "Draw a rectangle and select everything inside it"
+
+    def execute(self, context):
+        try:
+            bpy.ops.view3d.select_box('INVOKE_DEFAULT', mode='SET')
+        except Exception as exc:
+            self.report({"WARNING"}, f"box select unavailable: {exc}")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+'''
+    text = text.replace("classes = (", op + "classes = (", 1)
+    # Insert after the panel entry rather than before the closing bracket, so the other
+    # patch that adds an operator to the same tuple does not break this anchor.
+    text = text.replace("    TOUCH_PT_panel,\n",
+                        "    TOUCH_PT_panel,\n    TOUCH_OT_box_select,\n", 1)
+    text = text.replace('        col.operator("touch.restore_layout", text="Fix layout", icon=\'WINDOW\')',
+                        '        col.operator("touch.restore_layout", text="Fix layout", icon=\'WINDOW\')\n'
+                        '        col.operator("touch.box_select", text="Box select", icon=\'SELECT_SET\')', 1)
+    ADDON.write_text(text, encoding="utf-8")
+    print("  nav patch: box select button added")
+
+
+def patch_service():
+    if not JAVA_DIR.exists():
+        print("  nav patch: java tree missing, service skipped")
+        return
+    target = JAVA_DIR / "BlenderWakeService.java"
+    if not target.exists():
+        target.write_text(SERVICE_JAVA, encoding="utf-8")
+        print("  nav patch: render service written")
+
+    activity = JAVA_DIR / "BlenderActivity.java"
+    text = activity.read_text(encoding="utf-8")
+    if "BlenderWakeService" not in text:
+        anchor = "  protected void onCreate(Bundle state) {\n"
+        if anchor in text:
+            text = text.replace(
+                anchor,
+                anchor +
+                "    /* The render keeps going when the app leaves the screen, and the\n"
+                "     * notification that pays for it carries this app's own icon. */\n"
+                "    try {\n"
+                "      startForegroundService(new Intent(this, BlenderWakeService.class));\n"
+                "    }\n"
+                "    catch (Throwable ignored) {\n"
+                "    }\n"
+                "    /* Android 13 hides the notification until this is granted. The service still\n"
+                "     * runs without it, so a refusal costs the banner, not the render. */\n"
+                "    try {\n"
+                "      if (android.os.Build.VERSION.SDK_INT >= 33) {\n"
+                "        requestPermissions(new String[]{\"android.permission.POST_NOTIFICATIONS\"}, 4711);\n"
+                "      }\n"
+                "    }\n"
+                "    catch (Throwable ignored) {\n"
+                "    }\n",
+                1)
+        if "import android.content.Intent;" not in text:
+            text = text.replace("import android.content.Context;",
+                                "import android.content.Context;\nimport android.content.Intent;", 1)
+        activity.write_text(text, encoding="utf-8")
+        print("  nav patch: service started from the activity")
+
+
+def patch_manifest():
+    if not MANIFEST.exists():
+        print("  nav patch: manifest missing, skipped")
+        return
+    text = MANIFEST.read_text(encoding="utf-8")
+    changed = []
+    for perm in ("android.permission.FOREGROUND_SERVICE",
+                 "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+                 "android.permission.POST_NOTIFICATIONS"):
+        if perm not in text:
+            anchor = '<uses-permission android:name="android.permission.WAKE_LOCK" />'
+            if anchor in text:
+                text = text.replace(anchor, anchor + '\n    <uses-permission android:name="%s" />' % perm, 1)
+                changed.append(perm.rsplit(".", 1)[-1])
+    if "BlenderWakeService" not in text:
+        anchor = "    </application>"
+        service = (
+            '        <service\n'
+            '            android:name="org.blender.blender.BlenderWakeService"\n'
+            '            android:exported="false"\n'
+            '            android:foregroundServiceType="specialUse">\n'
+            '            <property\n'
+            '                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"\n'
+            '                android:value="rendering" />\n'
+            '        </service>\n')
+        if anchor in text:
+            text = text.replace(anchor, service + anchor, 1)
+            changed.append("service")
+    if changed:
+        MANIFEST.write_text(text, encoding="utf-8")
+    print("  nav patch: manifest " + (", ".join(changed) if changed else "already patched"))
+
+
+if __name__ == "__main__":
+    patch_header()
+    patch_ghost()
+    patch_addon()
+    patch_service()
+    patch_manifest()

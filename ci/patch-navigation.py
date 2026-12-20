@@ -391,39 +391,10 @@ def patch_ghost():
 
 
 def patch_addon():
-    if not ADDON.exists():
-        print("  nav patch: touch add-on missing, skipped")
-        return
-    text = ADDON.read_text(encoding="utf-8")
-    if "TOUCH_OT_box_select" in text:
-        print("  nav patch: box select already present")
-        return
-    op = '''
-class TOUCH_OT_box_select(bpy.types.Operator):
-    bl_idname = "touch.box_select"
-    bl_label = "Box select"
-    bl_description = "Draw a rectangle and select everything inside it"
-
-    def execute(self, context):
-        try:
-            bpy.ops.view3d.select_box('INVOKE_DEFAULT', mode='SET')
-        except Exception as exc:
-            self.report({"WARNING"}, f"box select unavailable: {exc}")
-            return {"CANCELLED"}
-        return {"FINISHED"}
-
-
-'''
-    text = text.replace("classes = (", op + "classes = (", 1)
-    # Insert after the panel entry rather than before the closing bracket, so the other
-    # patch that adds an operator to the same tuple does not break this anchor.
-    text = text.replace("    TOUCH_PT_panel,\n",
-                        "    TOUCH_PT_panel,\n    TOUCH_OT_box_select,\n", 1)
-    text = text.replace('        col.operator("touch.restore_layout", text="Fix layout", icon=\'WINDOW\')',
-                        '        col.operator("touch.restore_layout", text="Fix layout", icon=\'WINDOW\')\n'
-                        '        col.operator("touch.box_select", text="Box select", icon=\'SELECT_SET\')', 1)
-    ADDON.write_text(text, encoding="utf-8")
-    print("  nav patch: box select button added")
+    """No extra button: Prisma3D reaches rectangle select from its touch state machine,
+    not from a labelled control, and Wisdom wants the same here. The rectangle-select
+    gesture is being matched to Prisma3D's controller before it is added."""
+    print("  nav patch: no add-on button added")
 
 
 def patch_service():
@@ -503,6 +474,5 @@ def patch_manifest():
 if __name__ == "__main__":
     patch_header()
     patch_ghost()
-    patch_addon()
     patch_service()
     patch_manifest()

@@ -256,6 +256,94 @@ def patch_back_key():
     print("  activity patch: back key mapped to Escape")
 
 
+WAKE_METHOD = """
+  /* ---------------------------------------------------------------------- */
+  /* Keep the phone awake while Blender is on screen.                        */
+  /*                                                                         */
+  /* Termux holds a partial wake lock so a long job keeps running; a render   */
+  /* or a simulation needs the same. The lock is held only while the app is   */
+  /* in front, so it costs nothing in the background and needs no            */
+  /* notification. KEEP_SCREEN_ON additionally stops the display dimming      */
+  /* during a long render, which the partial lock alone does not do.          */
+  /* ---------------------------------------------------------------------- */
+  private PowerManager.WakeLock wakeLock;
+  private WifiManager.WifiLock wifiLock;
+
+  private void acquireWakeLock() {
+    try {
+      if (wakeLock == null) {
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "blender:work");
+        wakeLock.setReferenceCounted(false);
+      }
+      if (!wakeLock.isHeld()) {
+        wakeLock.acquire();
+      }
+      /* Termux holds a high performance Wi-Fi lock alongside the CPU one so a
+       * download does not stall when the screen goes off. Same here. */
+      if (wifiLock == null) {
+        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "blender:download");
+        wifiLock.setReferenceCounted(false);
+      }
+      if (!wifiLock.isHeld()) {
+        wifiLock.acquire();
+      }
+    }
+    catch (Throwable ignored) {
+    }
+  }
+
+  private void releaseWakeLock() {
+    try {
+      if (wakeLock != null && wakeLock.isHeld()) {
+        wakeLock.release();
+      }
+      if (wifiLock != null && wifiLock.isHeld()) {
+        wifiLock.release();
+      }
+    }
+    catch (Throwable ignored) {
+    }
+  }
+
+  @Override
+  protected void onResume() {
+    super.onResume();
+    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    acquireWakeLock();
+  }
+
+  @Override
+  protected void onPause() {
+    releaseWakeLock();
+    super.onPause();
+  }
+"""
+
+
+def patch_wakelock():
+    text = ACTIVITY.read_text(encoding="utf-8")
+    if "acquireWakeLock" in text:
+        print("  activity patch: wake lock already present")
+        return
+    end = text.rstrip().rfind("\n}")
+    if end == -1:
+        print("  activity patch: class end not found, wake lock skipped")
+        return
+    text = text[:end] + "\n" + WAKE_METHOD + text[end:]
+    for imp, anchor in (
+        ("import android.content.Context;", "import android.os.Bundle;"),
+        ("import android.os.PowerManager;", "import android.os.SystemClock;"),
+        ("import android.view.WindowManager;", "import android.view.KeyEvent;"),
+        ("import android.net.wifi.WifiManager;", "import android.os.Bundle;"),
+    ):
+        if imp not in text and anchor in text:
+            text = text.replace(anchor, imp + "\n" + anchor, 1)
+    ACTIVITY.write_text(text, encoding="utf-8")
+    print("  activity patch: wake lock added")
+
+
 def patch_rotation():
     text = ACTIVITY.read_text(encoding="utf-8")
     if "onConfigurationChanged" in text:
@@ -351,4 +439,5 @@ if __name__ == "__main__":
     patch_diag_dir()
     patch_all_files_access()
     patch_back_key()
+    patch_wakelock()
     raise SystemExit(rc)

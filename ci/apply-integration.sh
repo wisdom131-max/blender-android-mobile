@@ -186,6 +186,17 @@ if wrapper.exists():
 vk = root / "source/blender/gpu/vulkan/vk_backend.cc"
 if vk.exists():
     text = vk.read_text()
+    # <android/log.h> is only pulled in when WITH_ADRENOTOOLS is defined, so the
+    # logcat calls below need their own guarded include.
+    inc_old = "#include <string>\n\n#ifdef WITH_ADRENOTOOLS"
+    inc_new = ("#include <string>\n\n"
+               "#ifdef __ANDROID__\n"
+               "#  include <android/log.h>\n"
+               "#endif\n\n"
+               "#ifdef WITH_ADRENOTOOLS")
+    if inc_old in text and "#ifdef __ANDROID__\n#  include <android/log.h>" not in text:
+        text = text.replace(inc_old, inc_new, 1)
+        changed.append("android log include")
     # Per-device rejection reason, in logcat.
     old = '    CLOG_WARN(&LOG, "%s", ss.str().c_str());'
     new = ('    CLOG_WARN(&LOG, "%s", ss.str().c_str());\n'

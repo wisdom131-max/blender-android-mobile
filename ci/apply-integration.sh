@@ -697,4 +697,8 @@ def _apply_prisma_navigation():
 print("  nav: " + (", ".join(changed) if changed else "already patched"))
 PYEOF
 
+# Prisma3D navigation, scroll gesture and the render wake service. Runs last so the
+# add-on it edits already carries the earlier patches.
+python3 "$HERE/patch-navigation.py" "$SRC"
+
 echo "integration applied to $SRC"

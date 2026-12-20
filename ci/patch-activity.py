@@ -248,8 +248,58 @@ def patch_diag_dir():
     print("  activity patch: diag dir exported")
 
 
+ACCESS_OLD = """    enterImmersive();
+    requestAllFilesAccess();"""
+
+ACCESS_NEW = """    enterImmersive();
+    /* Never open the "All files access" screen during startup. It takes the
+     * foreground away while Blender is still creating its window and GPU context,
+     * and the native side then initialises with no window at all. Ask once, well
+     * after the app is up, and only if the grant is still missing. */
+    scheduleAllFilesAccessRequest();"""
+
+ACCESS_METHOD = """
+  /* One deferred, once-per-install request. The old code fired the Settings screen
+   * from onCreate(), which stole focus from a starting Blender every single launch. */
+  private void scheduleAllFilesAccessRequest() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()) {
+      return;
+    }
+    android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+    if (prefs.getBoolean("all_files_asked", false)) {
+      return;
+    }
+    prefs.edit().putBoolean("all_files_asked", true).apply();
+    new android.os.Handler(getMainLooper()).postDelayed(new Runnable() {
+      @Override public void run() {
+        if (!Environment.isExternalStorageManager()) {
+          requestAllFilesAccess();
+        }
+      }
+    }, 20000);
+  }
+"""
+
+
+def patch_all_files_access():
+    text = ACTIVITY.read_text(encoding="utf-8")
+    if "scheduleAllFilesAccessRequest" in text:
+        print("  activity patch: all-files prompt already deferred")
+        return
+    if ACCESS_OLD not in text:
+        print("  activity patch: all-files anchor missing, skipped")
+        return
+    text = text.replace(ACCESS_OLD, ACCESS_NEW, 1)
+    anchor = "  private void requestAllFilesAccess() {"
+    if anchor in text:
+        text = text.replace(anchor, ACCESS_METHOD.strip("\n") + "\n\n" + anchor, 1)
+    ACTIVITY.write_text(text, encoding="utf-8")
+    print("  activity patch: all-files prompt deferred")
+
+
 if __name__ == "__main__":
     rc = main()
     patch_rotation()
     patch_diag_dir()
+    patch_all_files_access()
     raise SystemExit(rc)

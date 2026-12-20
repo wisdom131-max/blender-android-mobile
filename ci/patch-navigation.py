@@ -391,10 +391,79 @@ def patch_ghost():
 
 
 def patch_addon():
-    """No extra button: Prisma3D reaches rectangle select from its touch state machine,
-    not from a labelled control, and Wisdom wants the same here. The rectangle-select
-    gesture is being matched to Prisma3D's controller before it is added."""
-    print("  nav patch: no add-on button added")
+    """Rectangle select as Prisma3D does it: a mode button, not a one-shot action.
+
+    The metadata names it: Prisma.Runtime.Main.UI.Hiearchy.UiMultiSelectButton,
+    with the viewport drawing through RectLine while _isRectSelect is set. So the
+    button switches the viewport into a mode where a drag draws a rectangle, and
+    switches it back to orbit when pressed again.
+    """
+    if not ADDON.exists():
+        print("  nav patch: touch add-on missing, skipped")
+        return
+    text = ADDON.read_text(encoding="utf-8")
+    if "TOUCH_OT_multi_select" in text:
+        print("  nav patch: multi-select mode already present")
+        return
+
+    op = '''
+def _touch_set_drag_mode(rect_select):
+    """Point a one-finger drag at the rectangle or at the orbit."""
+    try:
+        km = bpy.context.window_manager.keyconfigs.active.keymaps.get("3D View")
+        if km is None:
+            return
+        for item in list(km.keymap_items):
+            if item.type == 'LEFTMOUSE' and item.value == 'CLICK_DRAG':
+                km.keymap_items.remove(item)
+        if rect_select:
+            km.keymap_items.new("view3d.select_box", 'LEFTMOUSE', 'CLICK_DRAG')
+        else:
+            km.keymap_items.new("view3d.rotate", 'LEFTMOUSE', 'CLICK_DRAG')
+    except Exception:
+        pass
+
+
+class TOUCH_OT_multi_select(bpy.types.Operator):
+    bl_idname = "touch.multi_select"
+    bl_label = "Multi select"
+    bl_description = "Rectangle select mode: drag draws a box instead of orbiting"
+
+    def execute(self, context):
+        prefs = _prefs(context)
+        if prefs is None:
+            return {"CANCELLED"}
+        prefs.rect_select = not prefs.rect_select
+        _touch_set_drag_mode(prefs.rect_select)
+        self.report({"INFO"}, "Rectangle select on" if prefs.rect_select else "Orbit on drag")
+        return {"FINISHED"}
+
+
+'''
+    text = text.replace("classes = (", op + "classes = (", 1)
+    text = text.replace("    TOUCH_PT_panel,\n",
+                        "    TOUCH_PT_panel,\n    TOUCH_OT_multi_select,\n", 1)
+    text = text.replace(
+        '        col.operator("touch.restore_layout", text="Fix layout", icon=\'WINDOW\')',
+        '        col.operator("touch.restore_layout", text="Fix layout", icon=\'WINDOW\')\n'
+        '        row = col.row(align=True)\n'
+        '        row.operator("touch.multi_select", text="Multi select", icon=\'SELECT_SET\',\n'
+        '                     depress=bool(prefs.rect_select) if prefs else False)', 1)
+    text = text.replace(
+        '    prisma_navigation: BoolProperty(name="Prisma3D navigation", default=True,\n'
+        '                                    description="Tap selects, drag orbits the view")',
+        '    prisma_navigation: BoolProperty(name="Prisma3D navigation", default=True,\n'
+        '                                    description="Tap selects, drag orbits the view")\n'
+        '    rect_select: BoolProperty(name="Rectangle select", default=False,\n'
+        '                              description="Drag draws a selection box instead of orbiting")', 1)
+    # A mode that survived a restart must still be the mode in force.
+    text = text.replace(
+        "            _apply_prisma_navigation()",
+        "            _apply_prisma_navigation()\n"
+        "            if prefs.rect_select:\n"
+        "                _touch_set_drag_mode(True)", 1)
+    ADDON.write_text(text, encoding="utf-8")
+    print("  nav patch: multi-select mode button added")
 
 
 def patch_service():
@@ -474,5 +543,6 @@ def patch_manifest():
 if __name__ == "__main__":
     patch_header()
     patch_ghost()
+    patch_addon()
     patch_service()
     patch_manifest()

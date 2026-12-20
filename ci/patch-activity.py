@@ -208,6 +208,54 @@ ROTATION_METHOD = r"""
 """
 
 
+BACK_OLD = """  public boolean dispatchKeyEvent(KeyEvent event) {
+    if (forwardHardwareKey(event)) {
+      return true;
+    }
+    return super.dispatchKeyEvent(event);
+  }"""
+
+BACK_NEW = """  public boolean dispatchKeyEvent(KeyEvent event) {
+    /* Back is the only way out of a menu, a popup or a maximised panel on a
+     * phone, and Blender closes those with Escape. Hand Back to Blender as
+     * Escape so the phone's own navigation behaves like it does everywhere
+     * else, instead of dropping the press on the floor. */
+    if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+      if (event.getAction() == KeyEvent.ACTION_DOWN) {
+        sendEscape();
+      }
+      return true;
+    }
+    if (forwardHardwareKey(event)) {
+      return true;
+    }
+    return super.dispatchKeyEvent(event);
+  }
+
+  /* Escape, twice, as a real key pair so Blender sees a complete press. */
+  private void sendEscape() {
+    final long now = SystemClock.uptimeMillis();
+    forwardHardwareKey(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE, 0));
+    forwardHardwareKey(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE, 0));
+  }"""
+
+
+def patch_back_key():
+    text = ACTIVITY.read_text(encoding="utf-8")
+    if "sendEscape()" in text:
+        print("  activity patch: back key already mapped")
+        return
+    if BACK_OLD not in text:
+        print("  activity patch: back key anchor missing, skipped")
+        return
+    text = text.replace(BACK_OLD, BACK_NEW, 1)
+    if "import android.os.SystemClock;" not in text:
+        text = text.replace("import android.os.Bundle;",
+                            "import android.os.Bundle;\nimport android.os.SystemClock;", 1)
+    ACTIVITY.write_text(text, encoding="utf-8")
+    print("  activity patch: back key mapped to Escape")
+
+
 def patch_rotation():
     text = ACTIVITY.read_text(encoding="utf-8")
     if "onConfigurationChanged" in text:
@@ -302,4 +350,5 @@ if __name__ == "__main__":
     patch_rotation()
     patch_diag_dir()
     patch_all_files_access()
+    patch_back_key()
     raise SystemExit(rc)

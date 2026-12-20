@@ -477,4 +477,104 @@ p.write_text(text)
 print("  ccache: " + (", ".join(changed) if changed else "already patched"))
 PYEOF
 
+
+# 11. phone ergonomics: rotation, interface size, session autosave -------------
+python3 - "$SRC" <<'PYEOF'
+import pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+changed = []
+
+# --- rotation: follow the device sensor, not the system auto-rotate switch ----
+manifest = root / "build_files/android/apk/app/src/main/AndroidManifest.xml"
+if manifest.exists():
+    text = manifest.read_text()
+    if 'android:screenOrientation="user"' in text:
+        text = text.replace('android:screenOrientation="user"',
+                            'android:screenOrientation="fullSensor"', 1)
+        manifest.write_text(text)
+        changed.append("rotation follows the sensor")
+
+# --- interface size + autosave ------------------------------------------------
+touch = pathlib.Path(__file__).resolve().parent / "touch_ui_init.py"
+if not touch.exists():
+    touch = pathlib.Path("ci/touch_ui_init.py")
+if touch.exists():
+    text = touch.read_text()
+
+    text = text.replace("DEFAULT_UI_SCALE = 1.15", "DEFAULT_UI_SCALE = 0.85", 1)
+    text = text.replace("DEFAULT_BUTTON_SCALE = 1.55   # layout.scale_y, so ~1.5x a normal button height",
+                        "DEFAULT_BUTTON_SCALE = 1.25   # layout.scale_y: bigger than a desktop row, not double", 1)
+
+    if "_android_autosave_tick" not in text:
+        text += """
+
+# --- session persistence ------------------------------------------------------
+# Android kills the app without letting Blender save on exit, so a session that
+# was never saved vanished. A timer writes a copy every minute and the next launch
+# picks it up, which is what makes "my changes were still there" true.
+
+_AUTOSAVE_SECONDS = 60
+_restore_done = False
+
+
+def _autosave_dir():
+    import os
+    return os.path.join(os.path.expanduser("~"), "autosave")
+
+
+def _android_autosave_tick():
+    import os
+    try:
+        folder = _autosave_dir()
+        os.makedirs(folder, exist_ok=True)
+        target = bpy.data.filepath or os.path.join(folder, "session.blend")
+        if bpy.data.is_dirty:
+            bpy.ops.wm.save_as_mainfile(filepath=target, copy=True, check_existing=False)
+        bpy.ops.wm.save_userpref()
+    except Exception:
+        pass
+    return _AUTOSAVE_SECONDS
+
+
+def _android_startup_tick():
+    # Apply the interface size once, then reopen the last session.
+    global _restore_done
+    try:
+        bpy.context.preferences.system.ui_scale = DEFAULT_UI_SCALE
+    except Exception:
+        pass
+    if not _restore_done:
+        _restore_done = True
+        try:
+            import os
+            path = os.path.join(_autosave_dir(), "session.blend")
+            if os.path.exists(path) and not bpy.data.filepath:
+                bpy.ops.wm.open_mainfile(filepath=path)
+        except Exception:
+            pass
+    return None
+"""
+    if "bpy.app.timers.register(_android_autosave_tick" not in text:
+        text = text.replace(
+            """def register():
+    for cls in classes:
+        bpy.utils.register_class(cls)
+    bpy.utils.register_class(TOUCH_AP_preferences)""",
+            """def register():
+    for cls in classes:
+        bpy.utils.register_class(cls)
+    bpy.utils.register_class(TOUCH_AP_preferences)
+    try:
+        bpy.app.timers.register(_android_startup_tick, first_interval=3.0)
+        bpy.app.timers.register(_android_autosave_tick, first_interval=60.0, persistent=True)
+    except Exception:
+        pass""", 1)
+
+    touch.write_text(text)
+    changed.append("interface size and autosave")
+
+print("  ergonomics: " + (", ".join(changed) if changed else "already patched"))
+PYEOF
+
 echo "integration applied to $SRC"

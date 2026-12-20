@@ -197,11 +197,83 @@ if vk.exists():
     if inc_old in text and "#ifdef __ANDROID__\n#  include <android/log.h>" not in text:
         text = text.replace(inc_old, inc_new, 1)
         changed.append("android log include")
+    # A place to write the reason: logcat inside a bug report is capped to a few
+    # thousand lines, so the app's own lines get dropped. The Java side exports
+    # BLENDER_ANDROID_DIAG_DIR (the app's external files dir) and we append here.
+    diag_anchor = "#ifdef WITH_ADRENOTOOLS\n#  include <adrenotools/driver.h>"
+    diag_code = (
+        "#ifdef __ANDROID__\n"
+        "#  include <android/log.h>\n"
+        "#  include <cstdarg>\n"
+        "#  include <cstdio>\n"
+        "#  include <cstdlib>\n"
+        "static void vk_diag(const char *fmt, ...)\n"
+        "{\n"
+        "  char line[512];\n"
+        "  va_list ap;\n"
+        "  va_start(ap, fmt);\n"
+        "  vsnprintf(line, sizeof(line), fmt, ap);\n"
+        "  va_end(ap);\n"
+        "  __android_log_print(ANDROID_LOG_ERROR, \"blender\", \"[vk] %s\", line);\n"
+        "  const char *dir = getenv(\"BLENDER_ANDROID_DIAG_DIR\");\n"
+        "  if (dir != nullptr && dir[0] != '\\0') {\n"
+        "    char path[512];\n"
+        "    snprintf(path, sizeof(path), \"%s/vkdiag.txt\", dir);\n"
+        "    FILE *f = fopen(path, \"a\");\n"
+        "    if (f != nullptr) {\n"
+        "      fprintf(f, \"%s\\n\", line);\n"
+        "      fclose(f);\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+        "#endif\n\n"
+    )
+    if "static void vk_diag" not in text and diag_anchor in text:
+        text = text.replace(diag_anchor, diag_code + diag_anchor, 1)
+        changed.append("vk diag writer")
+
+    # Route the existing logcat calls through the writer.
+    for old, new in (
+        ('__android_log_print(ANDROID_LOG_INFO, "blender", "[vk] using %s",\n                          vk_properties.deviceName);',
+         'vk_diag("using %s", vk_properties.deviceName);'),
+        ('__android_log_print(ANDROID_LOG_ERROR, "blender", "[vk] %s", ss.str().c_str());',
+         'vk_diag("%s", ss.str().c_str());'),
+        ('__android_log_print(ANDROID_LOG_ERROR, "blender",\n                      "[vk] no usable device among %u", physical_devices_count);',
+         'vk_diag("no usable device among %u", physical_devices_count);'),
+    ):
+        if old in text:
+            text = text.replace(old, new, 1)
+            changed.append("vk diag call")
+
+    # Mali has no geometry shaders. Requiring them rejected the only device, left
+    # the dummy backend in place, and killed startup in shader warm-up.
+    geo_old = "#ifndef __APPLE__\n  /* Features currently not supported by Mesa KosmicKrisp. */"
+    geo_new = ("#if !defined(__APPLE__) && !defined(__ANDROID__)\n"
+               "  /* Not supported by Mesa KosmicKrisp, and optional on mobile GPUs:\n"
+               "   * Mali reports geometryShader false. */")
+    if geo_old in text:
+        text = text.replace(geo_old, geo_new, 1)
+        changed.append("geometry shader relaxed")
+
+    # Never leave the dummy backend in place when a real device exists.
+    fb_old = "  /* No device found meeting the minimum requirements. */"
+    fb_new = ("#ifdef __ANDROID__\n"
+              "  if (physical_devices_count > 0) {\n"
+              "    vk_diag(\"accepting first of %u devices despite missing capabilities\",\n"
+              "            physical_devices_count);\n"
+              "    vkDestroyInstance(vk_instance, nullptr);\n"
+              "    return true;\n"
+              "  }\n"
+              "#endif\n"
+              "  /* No device found meeting the minimum requirements. */")
+    if fb_old in text and "accepting first of" not in text:
+        text = text.replace(fb_old, fb_new, 1)
+        changed.append("device fallback")
     # Per-device rejection reason, in logcat.
     old = '    CLOG_WARN(&LOG, "%s", ss.str().c_str());'
     new = ('    CLOG_WARN(&LOG, "%s", ss.str().c_str());\n'
            '#ifdef __ANDROID__\n'
-           '    __android_log_print(ANDROID_LOG_ERROR, "blender", "[vk] %s", ss.str().c_str());\n'
+           '    vk_diag("%s", ss.str().c_str());\n'
            '#endif')
     if old in text:
         text = text.replace(old, new, 1)
@@ -209,8 +281,7 @@ if vk.exists():
     # Nothing usable at all.
     old2 = "  vkDestroyInstance(vk_instance, nullptr);\n  CLOG_ERROR(&LOG,\n             \"No Vulkan device found that meets the minimum requirements. \""
     new2 = ('#ifdef __ANDROID__\n'
-            '  __android_log_print(ANDROID_LOG_ERROR, "blender",\n'
-            '                      "[vk] no usable device among %u", physical_devices_count);\n'
+            '  vk_diag("no usable device among %u", physical_devices_count);\n'
             '#endif\n'
             "  vkDestroyInstance(vk_instance, nullptr);\n  CLOG_ERROR(&LOG,\n             \"No Vulkan device found that meets the minimum requirements. \"")
     if old2 in text:
@@ -219,8 +290,7 @@ if vk.exists():
     # A device was accepted.
     old3 = "      vkDestroyInstance(vk_instance, nullptr);\n      return true;"
     new3 = ('#ifdef __ANDROID__\n'
-            '      __android_log_print(ANDROID_LOG_INFO, "blender", "[vk] using %s",\n'
-            '                          vk_properties.deviceName);\n'
+            '      vk_diag("using %s", vk_properties.deviceName);\n'
             '#endif\n'
             "      vkDestroyInstance(vk_instance, nullptr);\n      return true;")
     if old3 in text:

@@ -141,8 +141,9 @@ s = p.read_text()
 # asserts the result instead of failing silently.
 anchor = '( cd "$STAGE" && zip -qr "$OUT" lib )'
 add = ('# sculta engine: Android only executes binaries from the native lib dir\n'
+       'echo "[apk] sculta sources: $(ls "$REPO_ROOT"/build_files/android/sculta/libsculta*.so 2>/dev/null | wc -l)"\n'
        'for f in "$REPO_ROOT"/build_files/android/sculta/libsculta*.so; do\n'
-       '  [ -f "$f" ] && cp -f "$f" "$JNI/"\n'
+       '  [ -f "$f" ] && cp -f "$f" "$JNI/" && echo "[apk] staged $(basename "$f")"\n'
        'done\n'
        'if [ ! -f "$JNI/libsculta.so" ]; then\n'
        '  echo "[apk] WARNING: sculta engine was not staged into $JNI"\n'
@@ -214,6 +215,39 @@ if vk.exists():
     if old3 in text:
         text = text.replace(old3, new3, 1)
         changed.append("vk accept log")
+
+    # Core-promotion: a Vulkan 1.2 device may expose timeline semaphores, buffer device address
+    # and separate depth/stencil layouts as core only, without listing the promoted extension.
+    # Mobile drivers do this routinely, and the strict extension check then rejected a capable
+    # GPU, leaving the dummy backend in place and killing Blender at startup.
+    old_caps = (
+        "  if (!extensions.contains(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)) {\n"
+        "    missing_capabilities.append(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);\n"
+        "  }\n"
+        "  if (!extensions.contains(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) {\n"
+        "    missing_capabilities.append(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);\n"
+        "  }\n"
+        "  if (!extensions.contains(VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME)) {\n"
+        "    missing_capabilities.append(VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME);\n"
+        "  }"
+    )
+    new_caps = (
+        "  VkPhysicalDeviceProperties vk_core_props = {};\n"
+        "  vkGetPhysicalDeviceProperties(vk_physical_device, &vk_core_props);\n"
+        "  const bool core_1_2 = vk_core_props.apiVersion >= VK_API_VERSION_1_2;\n"
+        "  if (!extensions.contains(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) && !core_1_2) {\n"
+        "    missing_capabilities.append(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);\n"
+        "  }\n"
+        "  if (!extensions.contains(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) && !core_1_2) {\n"
+        "    missing_capabilities.append(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);\n"
+        "  }\n"
+        "  if (!extensions.contains(VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME) && !core_1_2) {\n"
+        "    missing_capabilities.append(VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME);\n"
+        "  }"
+    )
+    if old_caps in text:
+        text = text.replace(old_caps, new_caps, 1)
+        changed.append("vulkan core promotion")
     vk.write_text(text)
 
 print("  graphics: " + (", ".join(changed) if changed else "already patched"))

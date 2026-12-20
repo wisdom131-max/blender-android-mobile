@@ -68,7 +68,7 @@ jobs:
       - name: Host toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build meson pkgconf patchelf \
+          sudo apt-get install -y build-essential cmake ninja-build meson pkgconf patchelf ccache \
             nasm yasm autoconf automake libtool libtool-bin bison flex gperf texinfo \
             curl wget git git-lfs zip unzip xz-utils bzip2 rsync file \
             libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
@@ -464,6 +464,14 @@ jobs:
         run: |
           bash ci/apply-integration.sh src
 
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: |
+            ccache-
+
       - name: Build APK
         working-directory: src
         env:
@@ -471,6 +479,11 @@ jobs:
           BLENDER_ANDROID_APPLICATION_ID: org.blender.blender.fullfast
           BLENDER_ANDROID_DEBUGGABLE: "0"
           BLENDER_ANDROID_KEYSTORE: ${{ github.workspace }}/ci/android-debug.keystore
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 6G
+          CCACHE_COMPILERCHECK: content
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_SLOPPINESS: time_macros,include_file_ctime,include_file_mtime
         run: |
           export PATH="$(dirname "$(find "$BUILD_BASE" -path '*python-host-install/bin/python3*' -type f | head -1)"):$PATH"
           bash build_files/android/build_apk.sh fullfast

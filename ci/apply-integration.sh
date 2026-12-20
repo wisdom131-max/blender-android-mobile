@@ -160,30 +160,16 @@ python3 "$HERE/patch-deps.py" "$SRC"
 
 
 # 7. graphics backend ---------------------------------------------------------
-# platform_android.cmake builds Vulkan only and turns OpenGL off. On phones with
-# no Vulkan driver (the TECNO KL4 loads only the loader, never a vendor ICD) the
-# backend falls back to the dummy one, whose storage buffer allocation returns
-# null, and Blender dies at startup in DebugDraw::reset(). Build the OpenGL ES
-# backend instead, and null-guard the storage buffer update so a backend problem
-# can never take the whole app down again.
+# Blender 5.3 needs Vulkan on Android: its GL backend refuses anything below
+# desktop OpenGL 4.3, which no GLES driver can provide, so flipping to OpenGL
+# only moves the failure into GHOST_Context.cc. Keep Vulkan, and instead make
+# the app (a) survive a null storage buffer instead of dying on launch and
+# (b) report the backend decision to logcat, which a bugreport always captures.
 python3 - "$SRC" <<'PYEOF'
 import pathlib, sys
 
 root = pathlib.Path(sys.argv[1])
 changed = []
-
-cmake = root / "build_files/cmake/platform/platform_android.cmake"
-if cmake.exists():
-    text = cmake.read_text()
-    pairs = [
-        ("set(WITH_VULKAN_BACKEND ON)", "set(WITH_VULKAN_BACKEND OFF)"),
-        ("set(WITH_OPENGL_BACKEND OFF)", "set(WITH_OPENGL_BACKEND ON)"),
-    ]
-    for old, new in pairs:
-        if old in text:
-            text = text.replace(old, new, 1)
-            changed.append(new)
-    cmake.write_text(text)
 
 wrapper = root / "source/blender/draw/intern/DRW_gpu_wrapper.hh"
 if wrapper.exists():
@@ -196,7 +182,41 @@ if wrapper.exists():
         wrapper.write_text(text.replace(old, new, 1))
         changed.append("storage buffer null guard")
 
-print("  graphics: " + (", ".join(changed) if changed else "already configured"))
+vk = root / "source/blender/gpu/vulkan/vk_backend.cc"
+if vk.exists():
+    text = vk.read_text()
+    # Per-device rejection reason, in logcat.
+    old = '    CLOG_WARN(&LOG, "%s", ss.str().c_str());'
+    new = ('    CLOG_WARN(&LOG, "%s", ss.str().c_str());\n'
+           '#ifdef __ANDROID__\n'
+           '    __android_log_print(ANDROID_LOG_ERROR, "blender", "[vk] %s", ss.str().c_str());\n'
+           '#endif')
+    if old in text:
+        text = text.replace(old, new, 1)
+        changed.append("vk rejection log")
+    # Nothing usable at all.
+    old2 = "  vkDestroyInstance(vk_instance, nullptr);\n  CLOG_ERROR(&LOG,\n             \"No Vulkan device found that meets the minimum requirements. \""
+    new2 = ('#ifdef __ANDROID__\n'
+            '  __android_log_print(ANDROID_LOG_ERROR, "blender",\n'
+            '                      "[vk] no usable device among %u", physical_devices_count);\n'
+            '#endif\n'
+            "  vkDestroyInstance(vk_instance, nullptr);\n  CLOG_ERROR(&LOG,\n             \"No Vulkan device found that meets the minimum requirements. \"")
+    if old2 in text:
+        text = text.replace(old2, new2, 1)
+        changed.append("vk no-device log")
+    # A device was accepted.
+    old3 = "      vkDestroyInstance(vk_instance, nullptr);\n      return true;"
+    new3 = ('#ifdef __ANDROID__\n'
+            '      __android_log_print(ANDROID_LOG_INFO, "blender", "[vk] using %s",\n'
+            '                          vk_properties.deviceName);\n'
+            '#endif\n'
+            "      vkDestroyInstance(vk_instance, nullptr);\n      return true;")
+    if old3 in text:
+        text = text.replace(old3, new3, 1)
+        changed.append("vk accept log")
+    vk.write_text(text)
+
+print("  graphics: " + (", ".join(changed) if changed else "already patched"))
 PYEOF
 
 echo "integration applied to $SRC"

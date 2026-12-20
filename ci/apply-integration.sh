@@ -570,6 +570,39 @@ def _android_startup_tick():
     except Exception:
         pass""", 1)
 
+    # --- a way out of a maximised panel -------------------------------------
+    # Dragging an area border to the screen edge maximises that area. With gesture
+    # navigation the edge swipe belongs to the system, so dragging it back is not
+    # possible and the layout looks stuck. One button restores it.
+    if "TOUCH_OT_restore_layout" not in text:
+        op = """
+class TOUCH_OT_restore_layout(bpy.types.Operator):
+    bl_idname = "touch.restore_layout"
+    bl_label = "Fix layout"
+    bl_description = "Undo a panel that snapped to full screen"
+
+    def execute(self, context):
+        screen = getattr(context, "screen", None)
+        if screen is None or len(screen.areas) != 1:
+            self.report({"INFO"}, "Layout is already normal")
+            return {"CANCELLED"}
+        try:
+            bpy.ops.screen.screen_full_area(use_hide_panels=False)
+        except Exception as exc:
+            self.report({"WARNING"}, f"could not restore: {exc}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, "Layout restored")
+        return {"FINISHED"}
+
+
+"""
+        text = text.replace("classes = (", op + "classes = (", 1)
+        text = text.replace("    TOUCH_PT_panel,\n)", "    TOUCH_PT_panel,\n    TOUCH_OT_restore_layout,\n)", 1)
+        text = text.replace('        col.operator("ed.redo", text="Redo", icon=\'REDO\')',
+                            '        col.operator("ed.redo", text="Redo", icon=\'REDO\')\n'
+                            '        col.operator("touch.restore_layout", text="Fix layout", icon=\'WINDOW\')', 1)
+        changed.append("layout restore button")
+
     touch.write_text(text)
     changed.append("interface size and autosave")
 

@@ -408,4 +408,30 @@ ctx.write_text(text)
 print("  ghost vk: " + (", ".join(changed) if changed else "already patched"))
 PYEOF
 
+
+# 9. stable signing key -------------------------------------------------------
+# The keystore lived in $BUILD_BASE, which is recreated on every run, so every
+# build was signed with a brand new key. Android refuses to update an installed app
+# whose signature changed, so "update" always failed with "App not installed".
+python3 - "$SRC" <<'PYEOF'
+import pathlib, sys
+
+pkg = pathlib.Path(sys.argv[1]) / "build_files/android/apk/package.sh"
+if not pkg.exists():
+    print("  signing: package.sh missing")
+    raise SystemExit(0)
+
+text = pkg.read_text()
+old = 'KS="$BUILD_BASE/android-debug.keystore"  # persistent: stable signature across runs'
+new = ('KS="${BLENDER_ANDROID_KEYSTORE:-$BUILD_BASE/android-debug.keystore}"'
+       '  # committed key: stable signature across runs')
+if old in text:
+    pkg.write_text(text.replace(old, new, 1))
+    print("  signing: committed keystore honoured")
+elif "BLENDER_ANDROID_KEYSTORE" in text:
+    print("  signing: already patched")
+else:
+    print("  signing: anchor missing")
+PYEOF
+
 echo "integration applied to $SRC"

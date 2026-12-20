@@ -8,6 +8,14 @@ set -euo pipefail
 
 SCULTA_SRC="${1:?usage: build-sculta-android.sh <sculta-checkout> <output-dir>}"
 OUT_DIR="${2:?usage: build-sculta-android.sh <sculta-checkout> <output-dir>}"
+# The script cd's into the sculta checkout below, so a relative output dir would
+# land inside that checkout instead of the Blender tree. Pin it to the caller's
+# working directory first.
+case "$OUT_DIR" in
+  /*) ;;
+  *) OUT_DIR="$PWD/$OUT_DIR" ;;
+esac
+
 API="${ANDROID_API:-31}"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_HOME:?ANDROID_HOME unset}/ndk/${ANDROID_NDK_VERSION:?ANDROID_NDK_VERSION unset}}"
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"

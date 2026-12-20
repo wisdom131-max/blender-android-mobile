@@ -221,7 +221,35 @@ def patch_rotation():
     print("  activity patch: orientation handler added")
 
 
+DIAG_ANCHOR = 'Os.setenv("LD_LIBRARY_PATH", getApplicationInfo().nativeLibraryDir, true);'
+DIAG_CODE = (
+    '/* Give the native Vulkan check somewhere to write its reason. A bug report\n'
+    '     * caps logcat to a few thousand lines, so the app\'s own lines get dropped and\n'
+    '     * the file is the only reliable record. */\n'
+    '    try {\n'
+    '      java.io.File diagDir = getExternalFilesDir(null);\n'
+    '      if (diagDir != null) {\n'
+    '        Os.setenv("BLENDER_ANDROID_DIAG_DIR", diagDir.getAbsolutePath(), true);\n'
+    '      }\n'
+    '    } catch (Throwable ignored) {\n'
+    '    }\n'
+    '    ')
+
+
+def patch_diag_dir():
+    text = ACTIVITY.read_text(encoding="utf-8")
+    if "BLENDER_ANDROID_DIAG_DIR" in text:
+        print("  activity patch: diag dir already exported")
+        return
+    if DIAG_ANCHOR not in text:
+        print("  activity patch: diag anchor missing, skipped")
+        return
+    ACTIVITY.write_text(text.replace(DIAG_ANCHOR, DIAG_CODE + DIAG_ANCHOR, 1), encoding="utf-8")
+    print("  activity patch: diag dir exported")
+
+
 if __name__ == "__main__":
     rc = main()
     patch_rotation()
+    patch_diag_dir()
     raise SystemExit(rc)

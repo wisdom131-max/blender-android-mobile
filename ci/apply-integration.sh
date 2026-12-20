@@ -609,4 +609,92 @@ class TOUCH_OT_restore_layout(bpy.types.Operator):
 print("  ergonomics: " + (", ".join(changed) if changed else "already patched"))
 PYEOF
 
+
+# 12. Prisma3D navigation + wake lock permission ------------------------------
+python3 - "$SRC" <<'PYEOF'
+import pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+changed = []
+
+# --- permission for the wake lock --------------------------------------------
+manifest = root / "build_files/android/apk/app/src/main/AndroidManifest.xml"
+if manifest.exists():
+    text = manifest.read_text()
+    if "android.permission.WAKE_LOCK" not in text:
+        anchor = '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />'
+        if anchor in text:
+            text = text.replace(
+                anchor,
+                anchor + '\n    <uses-permission android:name="android.permission.WAKE_LOCK" />'
+                + '\n    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />'
+                + '\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
+                1)
+            manifest.write_text(text)
+            changed.append("wake lock permission")
+
+# --- Prisma3D gesture model ---------------------------------------------------
+touch = root / "scripts/addons/touch_ui/__init__.py"
+if touch.exists():
+    text = touch.read_text()
+
+    nav_fn = """
+def _apply_prisma_navigation():
+    # Tap selects, drag orbits: the Prisma3D model, applied to the viewport only.
+    #
+    # Blender binds selection to a press, so a drag that starts on a menu row also
+    # selects it. Moving selection to CLICK and orbit to CLICK_DRAG means a finger
+    # that travels is navigating, and only a tap picks something.
+    try:
+        kc = bpy.context.window_manager.keyconfigs.active
+        km = kc.keymaps.get("3D View")
+        if km is None:
+            return
+        for item in km.keymap_items:
+            if item.type != 'LEFTMOUSE':
+                continue
+            if item.any or item.ctrl or item.shift or item.alt or item.oskey:
+                continue
+            if item.idname in {"view3d.select", "view3d.select_box"}:
+                try:
+                    item.value = 'CLICK'
+                except Exception:
+                    pass
+        if not any(i.idname == "view3d.rotate" and i.type == 'LEFTMOUSE'
+                   for i in km.keymap_items):
+            try:
+                km.keymap_items.new("view3d.rotate", 'LEFTMOUSE', 'CLICK_DRAG')
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+"""
+    if "_apply_prisma_navigation" not in text:
+        text = text.replace("def _android_startup_tick():", nav_fn + "def _android_startup_tick():", 1)
+        text = text.replace(
+            "    if not _restore_done:",
+            "    try:\n"
+            "        prefs = bpy.context.preferences.addons[__package__].preferences\n"
+            "        if prefs.prisma_navigation:\n"
+            "            _apply_prisma_navigation()\n"
+            "    except Exception:\n"
+            "        pass\n"
+            "    if not _restore_done:", 1)
+        text = text.replace(
+            '    auto_hide_headers: BoolProperty(name="Auto-hide headers", default=True)',
+            '    auto_hide_headers: BoolProperty(name="Auto-hide headers", default=True)\n'
+            '    prisma_navigation: BoolProperty(name="Prisma3D navigation", default=True,\n'
+            '                                    description="Tap selects, drag orbits the view")', 1)
+        text = text.replace(
+            '        col.prop(self, "auto_hide_headers")',
+            '        col.prop(self, "auto_hide_headers")\n'
+            '        col.prop(self, "prisma_navigation")', 1)
+        changed.append("Prisma3D navigation")
+    touch.write_text(text)
+
+print("  nav: " + (", ".join(changed) if changed else "already patched"))
+PYEOF
+
 echo "integration applied to $SRC"

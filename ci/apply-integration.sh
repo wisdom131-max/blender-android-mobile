@@ -434,4 +434,47 @@ else:
     print("  signing: anchor missing")
 PYEOF
 
+
+# 10. ccache ----------------------------------------------------------------
+# Every run recompiled all ~7,300 objects because the build tree lives in the
+# workspace. ccache keys on the preprocessed source, so a run that only changes a
+# handful of files reuses almost everything and turns 75 minutes into minutes.
+python3 - "$SRC" <<'PYEOF'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1]) / "build_files/android/build_apk.sh"
+if not p.exists():
+    print("  ccache: build_apk.sh missing")
+    raise SystemExit(0)
+
+text = p.read_text()
+changed = []
+
+anchor = 'cd "$REPO_ROOT"'
+setup = ('cd "$REPO_ROOT"\n\n'
+         '# Reuse compiled objects between CI runs when ccache is installed.\n'
+         'CCACHE_LAUNCHER=""\n'
+         'if command -v ccache >/dev/null 2>&1; then\n'
+         '  CCACHE_LAUNCHER="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"\n'
+         'fi')
+if "CCACHE_LAUNCHER" not in text and anchor in text:
+    text = text.replace(anchor, setup, 1)
+    changed.append("launcher setup")
+
+host_old = 'cmake -S . -B "$HOST" -G Ninja -C "$FEATURES" -DWITH_CROSSCOMPILED_TOOLS=OFF \\'
+host_new = 'cmake -S . -B "$HOST" -G Ninja -C "$FEATURES" -DWITH_CROSSCOMPILED_TOOLS=OFF $CCACHE_LAUNCHER \\'
+if host_old in text:
+    text = text.replace(host_old, host_new, 1)
+    changed.append("host build")
+
+tgt_old = '  -DBLENDER_ANDROID_CONFIG="$CONFIG"'
+tgt_new = '  -DBLENDER_ANDROID_CONFIG="$CONFIG" $CCACHE_LAUNCHER'
+if tgt_old in text:
+    text = text.replace(tgt_old, tgt_new, 1)
+    changed.append("target build")
+
+p.write_text(text)
+print("  ccache: " + (", ".join(changed) if changed else "already patched"))
+PYEOF
+
 echo "integration applied to $SRC"

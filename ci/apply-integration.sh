@@ -496,9 +496,8 @@ if manifest.exists():
         changed.append("rotation follows the sensor")
 
 # --- interface size + autosave ------------------------------------------------
-touch = pathlib.Path(__file__).resolve().parent / "touch_ui_init.py"
-if not touch.exists():
-    touch = pathlib.Path("ci/touch_ui_init.py")
+# The add-on was installed into the Blender tree by step 3; patch that copy.
+touch = root / "scripts/addons/touch_ui/__init__.py"
 if touch.exists():
     text = touch.read_text()
 

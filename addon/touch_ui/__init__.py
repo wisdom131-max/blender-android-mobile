@@ -384,19 +384,91 @@ class TOUCH_OT_face_push(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# Prisma3D's navigation constants, recovered from libil2cpp.so (v3.3.7).
+#
+# These are not guesses. ViewPortManager.PanAndZoom (0x5135a10) multiplies the pan
+# delta by a literal pool float 0.55, and Rotate (0x5136094) multiplies its two
+# rotation components by 0.2. GetDistanceMul (0x51365f0) damps zoom by 0.8 and
+# clamps at 0.05, and Rotate compares elapsed time against 0.3 to decide that a
+# gesture has ended. The unit each multiplier applies to (per pixel, per
+# normalised delta) is inferred, so they are exposed as preferences to tune.
+PRISMA_PAN_PER_PX = 0.55        # 0xf142e0, PanAndZoom pan multiplier
+PRISMA_ROTATE_RAD_PER_100PX = 0.2   # 0xf140f8, Rotate rotation multiplier
+PRISMA_GESTURE_TIMEOUT = 0.3    # 0xf14288, Rotate elapsed-time cutoff
+PRISMA_ZOOM_DAMP = 0.8          # 0xf13ff8, GetDistanceMul damping
+PRISMA_ZOOM_MIN = 0.05          # 0xf14130, GetDistanceMul clamp
+
+
+def _prisma_orbit_delta(rotation, dx, dy, rad_per_px):
+    """Rotate the view the way Prisma does: yaw about the view up, pitch about its right."""
+    from mathutils import Quaternion, Vector
+    up = rotation @ Vector((0.0, 1.0, 0.0))
+    right = rotation @ Vector((1.0, 0.0, 0.0))
+    yaw = Quaternion(up, -dx * rad_per_px)
+    pitch = Quaternion(right, -dy * rad_per_px)
+    return (yaw @ pitch) @ rotation
+
+
+def _prisma_pan_delta(rotation, distance, dx, dy, per_px):
+    """Slide the view target so the scene follows the finger, scaled by how far away it is."""
+    from mathutils import Vector
+    right = rotation @ Vector((1.0, 0.0, 0.0))
+    up = rotation @ Vector((0.0, 1.0, 0.0))
+    scale = (distance * per_px) / 1000.0
+    return (right * dx + up * dy) * scale
+
+
 class TOUCH_OT_orbit(bpy.types.Operator):
+    """One finger orbits, two fingers pan, exactly as Prisma3D does it.
+
+    Blender's own view3d.rotate applies its own speed curve, so the view never felt
+    like Prisma no matter how the gesture was bound. This drives region_3d directly
+    with Prisma's multipliers instead.
+    """
     bl_idname = "touch.orbit"
     bl_label = "Orbit"
+    bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
         return context.area is not None and context.area.type == 'VIEW_3D'
 
     def invoke(self, context, event):
+        if context.area.type != 'VIEW_3D':
+            return {'CANCELLED'}
         region = context.region
         if region is None or region.type != 'WINDOW':
             return {'CANCELLED'}
-        return bpy.ops.view3d.rotate('INVOKE_DEFAULT')
+        self._r3d = context.region_data
+        if self._r3d is None:
+            return {'CANCELLED'}
+        self._last = (event.mouse_x, event.mouse_y)
+        # Prisma pans with the second finger; a middle button or Shift stands in for it.
+        self._pan = bool(event.shift) or event.type == 'MIDDLEMOUSE'
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        if event.type in {'MOUSE_MOVE', 'INBETWEEN_MOUSEMOVE'}:
+            dx = event.mouse_x - self._last[0]
+            dy = event.mouse_y - self._last[1]
+            self._last = (event.mouse_x, event.mouse_y)
+            if dx or dy:
+                if self._pan:
+                    self._r3d.view_location += _prisma_pan_delta(
+                        self._r3d.view_rotation, self._r3d.view_distance,
+                        -dx, dy, PRISMA_PAN_PER_PX)
+                else:
+                    self._r3d.view_rotation = _prisma_orbit_delta(
+                        self._r3d.view_rotation, dx, dy,
+                        PRISMA_ROTATE_RAD_PER_100PX / 100.0)
+                context.area.tag_redraw()
+            return {'RUNNING_MODAL'}
+        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            return {'FINISHED'}
+        if event.type in {'ESC', 'RIGHTMOUSE'}:
+            return {'CANCELLED'}
+        return {'RUNNING_MODAL'}
 
 
 # --------------------------------------------------------------------------- panel

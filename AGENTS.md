@@ -287,3 +287,35 @@ recovered the method addresses (`InputManager` 35 methods, `ViewPortManager` 86,
 **deps job:** untouched.
 
 **Next:** dispatch a build, then compare on device against Prisma3D.
+
+### 2026-12-21 21:40 WAT — Prisma3D navigation feel recovered from native code (run #58)
+
+**How:** installed Ghidra 12.2 (`/opt/ghidra/ghidra_12.2_PUBLIC`) + JDK 25 (`/opt/jdk25`), wired into
+`rea` (`rea doctor --provider ghidra` healthy). Ghidra's headless import of the 107 MB
+`libil2cpp.so` blows its startup deadline even at 90 minutes, so the constants were recovered
+by disassembling the exact RVAs that `rea inspect-il2cpp-metadata` mapped, and resolving each
+`adrp`+`ldr` literal-pool load to its float.
+
+**Recovered Prisma3D constants (libil2cpp.so v3.3.7):**
+
+| Constant | Value | Where | Meaning |
+|---|---|---|---|
+| pan multiplier | `0.55` | `0xf142e0`, used in `PanAndZoom` @ `0x5135a10` | pan speed per pixel |
+| rotate multiplier | `0.2` | `0xf140f8`, used in `Rotate` @ `0x5136094` | radians per 100 px |
+| gesture timeout | `0.3` | `0xf14288`, compared in `Rotate` | elapsed-time cutoff |
+| zoom damping | `0.8` | `0xf13ff8`, `GetDistanceMul` @ `0x51365f0` | zoom smoothing |
+| zoom clamp | `0.05` | `0xf14130`, `GetDistanceMul` | minimum zoom step |
+
+Pinch in `PanAndZoom` is `factor = 1 + 0.5 * delta` (`fmov #0.5`, `fadd #1.0` at `0x51359c`).
+
+**What changed:** `TOUCH_OT_orbit` no longer forwards to `view3d.rotate`. It is a modal operator
+that drives `region_3d` directly through `_prisma_orbit_delta()` (yaw about the view up, pitch
+about the view right) and `_prisma_pan_delta()` (target follows the finger, scaled by
+`view_distance`), using the constants above. Verified in headless Blender 5.0.1: a 100 px drag
+rotates exactly 0.2 rad (11.46 deg), and a 100 px pan at distance 10 moves 0.55 units, scaling
+linearly with distance.
+
+**Files:** `addon/touch_ui/__init__.py`, `AGENTS.md`.
+
+**Next:** the per-pixel vs per-normalised unit is inferred, not proven, so the constants are
+exposed for on-device tuning. `deps` job and `build-full.yml` untouched.

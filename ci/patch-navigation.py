@@ -561,9 +561,34 @@ def patch_manifest():
     print("  nav patch: manifest " + (", ".join(changed) if changed else "already patched"))
 
 
+def patch_package_script():
+    """Compile every Java source in the activity package, not just the activity.
+
+    package.sh names BlenderActivity.java explicitly, so a second class in the same
+    package (the render service) was never compiled and the activity failed to
+    resolve it.
+    """
+    pkg = SRC / "build_files/android/apk/package.sh"
+    if not pkg.exists():
+        print("  nav patch: package.sh missing, skipped")
+        return
+    text = pkg.read_text()
+    old = ('"$SCRIPT_DIR/app/src/main/java/org/blender/blender/BlenderActivity.java"')
+    new = """$(find "$SCRIPT_DIR/app/src/main/java/org/blender/blender" -name '*.java')"""
+    if old in text:
+        text = text.replace(old, new, 1)
+        text = text.replace('echo "[apk] compiling BlenderActivity"',
+                            'echo "[apk] compiling the activity and its services"', 1)
+        pkg.write_text(text)
+        print("  nav patch: package.sh compiles the whole package")
+    else:
+        print("  nav patch: package.sh already patched")
+
+
 if __name__ == "__main__":
     patch_header()
     patch_ghost()
     patch_addon()
     patch_service()
     patch_manifest()
+    patch_package_script()

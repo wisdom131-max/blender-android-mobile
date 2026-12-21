@@ -104,6 +104,20 @@ public class BlenderWakeService extends Service {
     }
   }
 
+  /* The app's own icon, read at run time: javac runs before aapt2 here, so the
+   * generated R class does not exist yet and naming it does not compile. */
+  private int notificationIcon() {
+    try {
+      int icon = getApplicationInfo().icon;
+      if (icon != 0) {
+        return icon;
+      }
+    }
+    catch (Throwable ignored) {
+    }
+    return android.R.drawable.stat_notify_sync;
+  }
+
   private Notification buildNotification() {
     Intent open = new Intent(this, BlenderActivity.class);
     open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -113,9 +127,11 @@ public class BlenderWakeService extends Service {
     Notification.Builder builder = Build.VERSION.SDK_INT >= 26
         ? new Notification.Builder(this, CHANNEL_ID)
         : new Notification.Builder(this);
+    /* The app's own icon, read at run time: javac runs before aapt2 here, so the
+     * generated R class does not exist yet and naming it does not compile. */
     builder.setContentTitle("Blender is working")
         .setContentText("Your render keeps running in the background")
-        .setSmallIcon(R.drawable.ic_launcher)
+        .setSmallIcon(notificationIcon())
         .setContentIntent(pending)
         .setOngoing(true)
         .setShowWhen(false);

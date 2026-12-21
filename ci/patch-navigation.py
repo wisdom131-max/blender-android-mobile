@@ -501,6 +501,72 @@ class TOUCH_OT_multi_select(bpy.types.Operator):
         "                _touch_set_drag_mode(True)", 1)
     ADDON.write_text(text, encoding="utf-8")
     print("  nav patch: multi-select mode button added")
+    # --- viewport only + face push/pull -------------------------------------
+    if "TOUCH_OT_viewport_only" not in text:
+        more = '''
+class TOUCH_OT_viewport_only(bpy.types.Operator):
+    bl_idname = "touch.viewport_only"
+    bl_label = "Viewport only"
+    bl_description = "Collapse every panel, header and toolbar so only the model is visible"
+
+    def execute(self, context):
+        space = getattr(context, "space_data", None)
+        if space is None or space.type != 'VIEW_3D':
+            self.report({"WARNING"}, "Open the 3D viewport first")
+            return {"CANCELLED"}
+        hidden = not getattr(space, "show_region_ui", True)
+        for attr in ("show_region_ui", "show_region_toolbar", "show_region_header"):
+            if hasattr(space, attr):
+                setattr(space, attr, hidden)
+        try:
+            for region in context.area.regions:
+                if region.type in {'UI', 'TOOLS', 'HEADER', 'TOOL_HEADER', 'NAV_BAR'}:
+                    region.active_panel_category = ""
+        except Exception:
+            pass
+        self.report({"INFO"}, "Panels back" if hidden else "Panels collapsed")
+        return {"FINISHED"}
+
+
+class TOUCH_OT_face_push(bpy.types.Operator):
+    bl_idname = "touch.face_push"
+    bl_label = "Push face"
+    bl_description = "Select the face under the finger and drag it along its normal"
+
+    def execute(self, context):
+        obj = context.object
+        if obj is None or obj.type != 'MESH':
+            self.report({"WARNING"}, "Select a mesh object first")
+            return {"CANCELLED"}
+        try:
+            if obj.mode != 'EDIT':
+                bpy.ops.object.mode_set(mode='EDIT')
+            bpy.ops.mesh.select_mode(type='FACE')
+            bpy.ops.view3d.select('INVOKE_DEFAULT')
+            bpy.ops.transform.translate('INVOKE_DEFAULT',
+                                        orient_type='NORMAL',
+                                        constraint_axis=(False, False, True))
+        except Exception as exc:
+            self.report({"WARNING"}, f"push unavailable: {exc}")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+'''
+        text = text.replace("classes = (", more + "classes = (", 1)
+        text = text.replace("    TOUCH_PT_panel,\n",
+                            "    TOUCH_PT_panel,\n    TOUCH_OT_viewport_only,\n    TOUCH_OT_face_push,\n", 1)
+        text = text.replace(
+            '        col.operator("touch.multi_select", text="Multi select", icon=\'SELECT_SET\',\n'
+            '                     depress=bool(prefs.rect_select) if prefs else False)',
+            '        col.operator("touch.multi_select", text="Multi select", icon=\'SELECT_SET\',\n'
+            '                     depress=bool(prefs.rect_select) if prefs else False)\n'
+            '        col.operator("touch.viewport_only", text="Viewport only", icon=\'FULLSCREEN_ENTER\')\n'
+            '        col.operator("touch.face_push", text="Push face", icon=\'FACESEL\')', 1)
+        ADDON.write_text(text, encoding="utf-8")
+        print("  nav patch: multi-select, viewport-only and face-push added")
+
+
 
 
 def patch_service():

@@ -50,47 +50,131 @@ def _log(message):
         pass
 
 
-def _ca_bundle():
-    """Build one PEM bundle from Android's system store, once.
+def _writable_dirs():
+    """Places we can actually write, best first.
 
-    Python ships here without a certificate list, so every secure request fails
-    before it leaves the phone. Android keeps its certificates as individual
-    hashed files; joining them gives OpenSSL the bundle it expects.
+    The app process has no usable HOME: Blender resolves it to "/", so anything
+    that writes to ~ fails with EACCES. The diagnostics directory is created by
+    the activity and is known writable.
+    """
+    import os
+    import tempfile
+    out = []
+    diag = os.environ.get("BLENDER_ANDROID_DIAG_DIR")
+    if diag:
+        out.append(diag)
+    try:
+        out.append(tempfile.gettempdir())
+    except Exception:
+        pass
+    for base in ("CONFIG", "DATAFILES"):
+        try:
+            path = bpy.utils.user_resource(base, create=True)
+            if path:
+                out.append(path)
+        except Exception:
+            pass
+    return [d for d in out if d and os.path.isdir(d)]
+
+
+def _ca_bundle():
+    """Return a PEM bundle OpenSSL will accept.
+
+    Python here ships without a certificate list, so every HTTPS request fails
+    with CERTIFICATE_VERIFY_FAILED before it leaves the phone. Two sources, in
+    order:
+
+    1. the Mozilla bundle shipped beside this script, which is complete and needs
+       no cooperation from the platform
+    2. Android's own store, which is where the device's extra roots live
+
+    Android 14 moved the system roots to the Conscrypt APEX: /system/etc/security
+    /cacerts is empty there, and the old code read only that path, found nothing
+    and left SSL_CERT_DIR pointing at an empty directory. Both locations are read
+    now, and the shipped bundle means the result is never empty.
     """
     import glob
     import os
-    target = os.path.join(os.path.expanduser("~"), ".blender_ca.pem")
-    if os.path.exists(target) and os.path.getsize(target) > 1024:
-        return target
+
     chunks = []
-    for path in sorted(glob.glob("/system/etc/security/cacerts/*")):
+    seen = set()
+
+    def _add(data):
+        if b"BEGIN CERTIFICATE" not in data:
+            return
+        # Android stores one certificate per hashed file; the shipped bundle holds
+        # many per file, so de-duplicate on the whole block rather than the file.
+        for block in data.split(b"-----END CERTIFICATE-----"):
+            block = block.strip()
+            if b"BEGIN CERTIFICATE" not in block:
+                continue
+            if block in seen:
+                continue
+            seen.add(block)
+            chunks.append(block + b"\n-----END CERTIFICATE-----\n")
+
+    shipped = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cacert.pem")
+    for path in (shipped,):
         try:
             with open(path, "rb") as handle:
-                data = handle.read()
+                _add(handle.read())
         except OSError:
-            continue
-        if b"BEGIN CERTIFICATE" in data:
-            chunks.append(data)
+            pass
+    shipped_count = len(chunks)
+
+    for directory in ("/apex/com.android.conscrypt/cacerts",
+                      "/system/etc/security/cacerts"):
+        for path in sorted(glob.glob(os.path.join(directory, "*"))):
+            try:
+                with open(path, "rb") as handle:
+                    _add(handle.read())
+            except OSError:
+                continue
+
     if not chunks:
         return None
-    try:
-        with open(target, "wb") as handle:
-            handle.write(b"\n".join(chunks))
-    except OSError:
-        return None
-    return target
+
+    _log("ca bundle: %d roots (%d shipped, %d from the device store)"
+         % (len(chunks), shipped_count, len(chunks) - shipped_count))
+
+    for directory in _writable_dirs():
+        target = os.path.join(directory, "blender_ca.pem")
+        try:
+            with open(target, "wb") as handle:
+                handle.write(b"".join(chunks))
+            if os.path.getsize(target) > 1024:
+                return target
+        except OSError:
+            continue
+    return None
 
 
 def _wire_network():
-    """Point Python at the certificates and let Blender go online."""
+    """Point Python and OpenSSL at the certificates and let Blender go online."""
     import os
+    import ssl
+
     bundle = _ca_bundle()
     if bundle:
         os.environ["SSL_CERT_FILE"] = bundle
         os.environ["REQUESTS_CA_BUNDLE"] = bundle
         os.environ["CURL_CA_BUNDLE"] = bundle
+        os.environ.pop("SSL_CERT_DIR", None)
+        # urllib builds its context through this hook, so setting the environment
+        # alone is not enough once a context has already been created.
+        try:
+            context = ssl.create_default_context(cafile=bundle)
+            ssl._create_default_https_context = lambda: context  # noqa: SLF001
+            ssl.get_default_verify_paths = lambda: ssl.DefaultVerifyPaths(
+                cafile=bundle, capath=None, openssl_cafile_env="SSL_CERT_FILE",
+                openssl_cafile=bundle, openssl_capath_env="SSL_CERT_DIR",
+                openssl_capath=None)
+        except Exception as exc:
+            _log("ca bundle: could not install default ssl context: %r" % (exc,))
     else:
-        os.environ.setdefault("SSL_CERT_DIR", "/system/etc/security/cacerts")
+        os.environ.setdefault("SSL_CERT_DIR", "/apex/com.android.conscrypt/cacerts")
+        _log("ca bundle: none found, network stays limited")
+
     try:
         bpy.context.preferences.system.use_online_access = True
     except Exception:

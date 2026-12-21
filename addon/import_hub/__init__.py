@@ -136,7 +136,10 @@ class IMPORT_OT_render_share(bpy.types.Operator):
         out_dir = os.path.join(bpy.app.tempdir or "/tmp", "shares")
         os.makedirs(out_dir, exist_ok=True)
         name = (scene.name or "scene").replace("/", "_")
-        scene.render.image_settings.file_format = 'FFMPEG'
+        settings = scene.render.image_settings
+        if hasattr(settings, "media_type"):   # Blender 5: FFMPEG needs the VIDEO media type first
+            settings.media_type = 'VIDEO'
+        settings.file_format = 'FFMPEG'
         scene.render.ffmpeg.format = 'MPEG4'
         scene.render.ffmpeg.codec = 'H264'
         scene.render.filepath = os.path.join(out_dir, name + ".mp4")
@@ -149,7 +152,8 @@ class IMPORT_OT_render_share(bpy.types.Operator):
             # hands the file to Android's chooser through the media store, so no
             # extra bridge is needed.
             try:
-                shared = bool(bpy.ops.wm.url_open(url="share:" + path))
+                # bpy.ops returns a set such as {'CANCELLED'}, which is truthy, so test the member.
+                shared = 'FINISHED' in bpy.ops.wm.url_open(url="share:" + path)
             except Exception:
                 shared = False
 

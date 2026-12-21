@@ -127,7 +127,7 @@ class SCULTA_OT_check(Operator):
             src = os.path.join(tmp, "part.sculta")
             with open(src, "w", encoding="utf-8") as fh:
                 fh.write(prefs.script)
-            proc = _run(binary, ["inspect", src, "--json"])
+            proc = _run(binary, ["lint", src, "--json", "-u", prefs.unit])
         if proc.returncode != 0:
             self.report({"ERROR"}, (proc.stderr or proc.stdout or "check failed")[-500:])
             return {"CANCELLED"}

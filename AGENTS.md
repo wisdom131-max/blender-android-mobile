@@ -228,3 +228,62 @@ and may matter for generated RNA.
 **Files touched:** `.github/workflows/build-full.yml` (apk job only), `AGENTS.md`
 **Next on roadmap:** run #23 result. Host configure has still never completed, so
 cross-compile (`ninja -C "$BUILD" blender`) and APK packaging are uncharted.
+
+---
+
+## CHANGE LOG
+
+### 2026-12-21 21:20 WAT — add-on + network + chevron repair (run #57)
+
+**What was fixed (all verified by running the add-ons in real headless Blender 5.0.1):**
+
+1. **touch_ui would not import at all.** `ci/patch-navigation.py` inserted `TOUCH_OT_orbit`
+   into the `classes` tuple near the top of the file while appending the class body near
+   the bottom, so the module raised `NameError: name 'TOUCH_OT_orbit' is not defined`.
+   That killed every touch control, the Touch panel and the whole Prisma3D binding set.
+   The add-on now ships complete and the string patches are skipped when it does.
+2. **`frame_all` failed** — `view3d.view_all` polls for the viewport WINDOW region.
+3. **ae_pack (the "After Effects" add-on, sidebar tab "Motion")** — three separate breaks:
+   `action.fcurves` removed in 5.x (now walks the layered channelbag), `scene.node_tree`
+   removed (now `scene.compositing_node_group`, and `CompositorNodeComposite` is gone so
+   the group output is used), and `FFMPEG` is not a valid `image_settings.file_format`
+   until `media_type = 'VIDEO'` is set first.
+4. **mocap_pack** — used the nonexistent `Scene.clip`; correct property is `active_clip`.
+5. **sculta_bridge** — the Check button ran `sculta inspect`, which only reads mesh files
+   and always failed on a `.sculta` script; it now runs `sculta lint`, which is the
+   script checker. Verified against a locally built `sculta 0.4.8-dev`.
+6. **perf_governor** — measured FPS from the interval of its own 1-second timer, so it
+   always read ~1 fps and ratcheted render quality to the floor within four seconds,
+   then persisted that divisor. Now measures real frame time from a viewport draw hook.
+7. **import_hub** — `bool(bpy.ops...)` is always True because a result set like
+   `{'CANCELLED'}` is truthy; now tests for `'FINISHED'`.
+8. **Network: `CERTIFICATE_VERIFY_FAILED`.** The boot script built a CA bundle from
+   `/system/etc/security/cacerts` only. Android 14 moved the system roots to
+   `/apex/com.android.conscrypt/cacerts`, so that directory is empty, no bundle was
+   written and every HTTPS request failed. A complete Mozilla bundle (113 roots) now
+   ships as `ci/cacert.pem` → `scripts/startup/cacert.pem`, the device store is merged in
+   as well, and the default SSL context is replaced so `urllib` uses it. Verified: the
+   generated bundle serves `https://extensions.blender.org` with HTTP 200.
+9. **`Unable to copy '': [Errno 13] Permission denied: '/'`** on Studio Lights / MatCaps /
+   HDRIs "Install...". Android gives the process no usable `HOME`, so Blender resolved
+   `user_resource('DATAFILES')` to `/` and tried to copy into the filesystem root. The
+   activity now pins `HOME`, `XDG_CONFIG_HOME`, `BLENDER_USER_CONFIG`,
+   `BLENDER_USER_DATAFILES` and `BLENDER_USER_SCRIPTS` inside the app sandbox.
+10. **Panel chevrons.** Every editor header now carries one chevron per collapsible
+    region (17 header types), so a panel collapses to its chevron and the same chevron
+    brings it back. Verified at the property level; a header button cannot be pressed
+    headless.
+
+**Files touched:** `addon/{touch_ui,ae_pack,import_hub,mocap_pack,sculta_bridge,perf_governor}/__init__.py`,
+`ci/patch-navigation.py`, `ci/patch-activity.py`, `ci/apply-integration.sh`,
+`ci/blender_android_boot.py`, `ci/cacert.pem` (new), `AGENTS.md`.
+
+**Not done:** Prisma3D's exact camera constants (orbit sensitivity, pinch curve, pan
+speed, double-tap zoom distance). Its navigation is IL2CPP; `rea inspect-il2cpp-metadata`
+recovered the method addresses (`InputManager` 35 methods, `ViewPortManager` 86, e.g.
+`PanAndZoom` 0x513007c, `Rotate` 0x51302b0) but the bodies need native decompilation
+(Ghidra), which is not installed. The gesture *mapping* is ported; the *feel* is not tuned.
+
+**deps job:** untouched.
+
+**Next:** dispatch a build, then compare on device against Prisma3D.

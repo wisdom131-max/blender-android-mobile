@@ -25,6 +25,20 @@ SRC = pathlib.Path(sys.argv[1])
 GHOST = SRC / "intern/ghost/intern/GHOST_SystemAndroid.cc"
 HEADER = SRC / "intern/ghost/intern/GHOST_SystemAndroid.hh"
 ADDON = SRC / "scripts/addons/touch_ui/__init__.py"
+
+
+def _addon_ships_complete() -> bool:
+    """The shipped add-on is now complete, so the string patches below are skipped.
+
+    They were what broke it: TOUCH_OT_orbit was inserted into the `classes` tuple
+    near the top of the file while its class body was appended near the bottom, so
+    the module raised NameError on import and every touch control, panel and
+    Prisma3D binding disappeared. Re-injecting now would duplicate operators.
+    """
+    try:
+        return "TOUCH_OT_region_toggle" in ADDON.read_text(encoding="utf-8")
+    except OSError:
+        return False
 JAVA_DIR = SRC / "build_files/android/apk/app/src/main/java/org/blender/blender"
 MANIFEST = SRC / "build_files/android/apk/app/src/main/AndroidManifest.xml"
 
@@ -464,7 +478,7 @@ def patch_addon():
     button switches the viewport into a mode where a drag draws a rectangle, and
     switches it back to orbit when pressed again.
     """
-    if not ADDON.exists():
+    if not ADDON.exists() or _addon_ships_complete():
         print("  nav patch: touch add-on missing, skipped")
         return
     text = ADDON.read_text(encoding="utf-8")
@@ -611,7 +625,7 @@ def patch_drag_orbit():
     only felt reliable when nothing else claimed the drag. This clears every
     competing drag binding and gives the drag to the orbit alone.
     """
-    if not ADDON.exists():
+    if not ADDON.exists() or _addon_ships_complete():
         print("  nav patch: touch add-on missing, drag orbit skipped")
         return
     text = ADDON.read_text(encoding="utf-8")

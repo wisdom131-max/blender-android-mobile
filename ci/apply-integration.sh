@@ -55,6 +55,11 @@ install_addon mocap_pack
 
 mkdir -p "$SRC/scripts/startup"
 cp "$HERE/blender_android_boot.py" "$SRC/scripts/startup/blender_android_boot.py"
+# A complete Mozilla root bundle. Python ships without one and Android 14 moved
+# the system roots into the Conscrypt APEX, so the boot script could find no
+# certificates at all and every HTTPS request failed to verify.
+cp "$HERE/cacert.pem" "$SRC/scripts/startup/cacert.pem"
+echo "  CA bundle staged"
 echo "  add-on boot script installed (timer, logged, owns autosave)"
 echo "  startup autoload written"
 
@@ -496,7 +501,7 @@ if touch.exists():
     text = text.replace("DEFAULT_BUTTON_SCALE = 1.55   # layout.scale_y, so ~1.5x a normal button height",
                         "DEFAULT_BUTTON_SCALE = 1.25   # layout.scale_y: bigger than a desktop row, not double", 1)
 
-    if "_android_autosave_tick" not in text:
+    if "_android_autosave_tick" not in text and "TOUCH_OT_region_toggle" not in text:
         text += """
 
 # --- session persistence ------------------------------------------------------

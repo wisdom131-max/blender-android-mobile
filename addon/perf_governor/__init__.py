@@ -29,7 +29,7 @@ bl_info = {
     "category": "System",
 }
 
-_state = {"last": time.time(), "fps": 0.0, "ticks": 0}
+_state = {"last_frame": time.time(), "fps": 0.0, "frame_ms": 0.0, "samples": 0}
 
 
 def _divisor_file():
@@ -68,35 +68,65 @@ def _apply_quality(scene, divisor, target_fps):
         eevee.taa_render_samples = {1: 64, 2: 32, 3: 16, 4: 8}.get(divisor, 32)
 
 
+def _on_frame(*_args):
+    """Called by Blender once per redraw. Time between calls is the real frame time."""
+    now = time.time()
+    delta = now - _state["last_frame"]
+    _state["last_frame"] = now
+    # Ignore idle gaps: a viewport that is not being redrawn is not a slow viewport.
+    if 0.002 < delta < 0.5:
+        _state["frame_ms"] = delta
+        # Smooth over a second or so so one stutter does not move the quality.
+        _state["fps"] = 0.9 * _state["fps"] + 0.1 * (1.0 / delta) if _state["fps"] else 1.0 / delta
+        _state["samples"] += 1
+
+
 def _tick():
     scene = bpy.context.scene
     if scene is None:
         return 1.0
 
-    now = time.time()
-    delta = now - _state["last"]
-    _state["last"] = now
-    if delta > 0:
-        _state["fps"] = (1.0 / delta) if delta < 1.0 else _state["fps"]
-
     if not getattr(scene, "perf_auto", False):
         scene.perf_status = "off"
         return 1.0
 
+    # No measurement yet means the viewport is idle: leave quality alone.
+    if _state["samples"] < 15:
+        scene.perf_status = "measuring"
+        return 1.0
+
     target = scene.perf_target_fps
     divisor = scene.perf_divisor
-    if _state["fps"] and _state["fps"] < target * 0.75 and divisor < 4:
+    fps = _state["fps"]
+    if fps < target * 0.75 and divisor < 4:
         divisor += 1
         scene.perf_divisor = divisor
         _write_divisor(divisor)
-    elif _state["fps"] > target * 1.25 and divisor > 1:
+    elif fps > target * 1.25 and divisor > 1:
         divisor -= 1
         scene.perf_divisor = divisor
         _write_divisor(divisor)
 
+    _state["samples"] = 0
     _apply_quality(scene, divisor, target)
-    scene.perf_status = "%d fps, divisor %d" % (int(_state["fps"]), divisor)
+    scene.perf_status = "%d fps, divisor %d" % (int(fps), divisor)
     return 1.0
+
+_draw_handle = None
+
+
+def _install_draw_hook():
+    """A POST_PIXEL draw callback fires on every viewport redraw, which is the frame clock."""
+    global _draw_handle
+    if _draw_handle is None:
+        _draw_handle = bpy.types.SpaceView3D.draw_handler_add(_on_frame, (), "WINDOW", "POST_PIXEL")
+
+
+def _remove_draw_hook():
+    global _draw_handle
+    if _draw_handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_draw_handle, "WINDOW")
+        _draw_handle = None
 
 
 class PERF_OT_toggle(bpy.types.Operator):
@@ -165,9 +195,11 @@ def register():
     )
     bpy.types.Scene.perf_status = bpy.props.StringProperty(default="off")
     bpy.app.timers.register(_tick, first_interval=1.0, persistent=True)
+    _install_draw_hook()
 
 
 def unregister():
+    _remove_draw_hook()
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     for cls in reversed(_classes):

@@ -369,12 +369,35 @@ DIAG_CODE = (
     '      }\n'
     '    } catch (Throwable ignored) {\n'
     '    }\n'
+    '    /* Android gives the process no usable HOME, so Blender resolves it to "/".\n'
+    '     * bpy.utils.user_resource("DATAFILES") then returned "/", and installing a\n'
+    '     * studio light, matcap or HDRI tried to copy into the filesystem root and\n'
+    '     * failed with "Permission denied: /". Pin every user directory inside the\n'
+    '     * app sandbox before Blender starts, which also fixes presets and autosave. */\n'
+    '    try {\n'
+    '      java.io.File files = getFilesDir();\n'
+    '      if (files != null) {\n'
+    '        String base = files.getAbsolutePath();\n'
+    '        java.io.File config = new java.io.File(base, "config");\n'
+    '        java.io.File datafiles = new java.io.File(base, "datafiles");\n'
+    '        java.io.File scripts = new java.io.File(base, "scripts");\n'
+    '        config.mkdirs();\n'
+    '        datafiles.mkdirs();\n'
+    '        scripts.mkdirs();\n'
+    '        Os.setenv("HOME", base, true);\n'
+    '        Os.setenv("XDG_CONFIG_HOME", config.getAbsolutePath(), true);\n'
+    '        Os.setenv("BLENDER_USER_CONFIG", config.getAbsolutePath(), true);\n'
+    '        Os.setenv("BLENDER_USER_DATAFILES", datafiles.getAbsolutePath(), true);\n'
+    '        Os.setenv("BLENDER_USER_SCRIPTS", scripts.getAbsolutePath(), true);\n'
+    '      }\n'
+    '    } catch (Throwable ignored) {\n'
+    '    }\n'
     '    ')
 
 
 def patch_diag_dir():
     text = ACTIVITY.read_text(encoding="utf-8")
-    if "BLENDER_ANDROID_DIAG_DIR" in text:
+    if "BLENDER_USER_DATAFILES" in text:
         print("  activity patch: diag dir already exported")
         return
     if DIAG_ANCHOR not in text:

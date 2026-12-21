@@ -33,6 +33,40 @@ COMPOSITIONS = {
 }
 
 
+def _set_video_output(scene):
+    """Blender 5 split output into a media type and a container. FFMPEG is only a valid
+    file_format once the media type is VIDEO, so setting it directly raises."""
+    settings = scene.render.image_settings
+    if hasattr(settings, "media_type"):
+        settings.media_type = "VIDEO"
+    settings.file_format = "FFMPEG"
+    scene.render.ffmpeg.format = "MPEG4"
+    scene.render.ffmpeg.codec = "H264"
+
+
+def _channelbags(action):
+    """Every channelbag of an action. Blender 5 moved F-curves from the action itself into
+    layers, strips and channelbags, and removed Action.fcurves."""
+    if hasattr(action, "fcurves"):  # Blender 4.x
+        yield action
+        return
+    for layer in getattr(action, "layers", ()):
+        for strip in layer.strips:
+            for bag in getattr(strip, "channelbags", ()):
+                yield bag
+
+
+def _compositor_tree(scene):
+    """The scene's compositor graph, created when it does not exist yet. Blender 5 holds it in
+    Scene.compositing_node_group; Scene.node_tree is gone."""
+    if hasattr(scene, "compositing_node_group"):
+        if scene.compositing_node_group is None:
+            scene.compositing_node_group = bpy.data.node_groups.new("Compositor", "CompositorNodeTree")
+        return scene.compositing_node_group
+    scene.use_nodes = True
+    return scene.node_tree
+
+
 def _flat_material(name, color):
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     mat.use_nodes = True
@@ -153,14 +187,15 @@ class MOTION_OT_easing(bpy.types.Operator):
             action = getattr(getattr(obj, "animation_data", None), "action", None)
             if action is None:
                 continue
-            for fcurve in action.fcurves:
-                for point in fcurve.keyframe_points:
-                    if self.mode == "LINEAR":
-                        point.interpolation = "LINEAR"
-                    else:
-                        point.interpolation = "BEZIER"
-                        point.easing = self.mode
-                    touched += 1
+            for bag in _channelbags(action):
+                for fcurve in bag.fcurves:
+                    for point in fcurve.keyframe_points:
+                        if self.mode == "LINEAR":
+                            point.interpolation = "LINEAR"
+                        else:
+                            point.interpolation = "BEZIER"
+                            point.easing = self.mode
+                        touched += 1
         self.report({"INFO"}, "Eased %d keyframes" % touched)
         return {"FINISHED"}
 
@@ -174,8 +209,7 @@ class MOTION_OT_track_matte(bpy.types.Operator):
 
     def execute(self, context):
         scene = context.scene
-        scene.use_nodes = True
-        tree = scene.node_tree
+        tree = _compositor_tree(scene)
         for node in list(tree.nodes):
             tree.nodes.remove(node)
 
@@ -183,17 +217,22 @@ class MOTION_OT_track_matte(bpy.types.Operator):
         render.location = (-400, 0)
         alpha = tree.nodes.new("CompositorNodeAlphaOver")
         alpha.location = (0, 0)
-        output = tree.nodes.new("CompositorNodeComposite")
+        output = tree.nodes.new("NodeGroupOutput")
         output.location = (250, 0)
+        if hasattr(tree, "interface") and not any(
+                item.item_type == 'SOCKET' and item.in_out == 'OUTPUT' for item in tree.interface.items_tree):
+            tree.interface.new_socket("Image", in_out='OUTPUT', socket_type='NodeSocketColor')
 
-        tree.links.new(render.outputs["Image"], alpha.inputs[2])
+        # Background is the render, Foreground is the matte laid over it.
+        tree.links.new(render.outputs["Image"], alpha.inputs["Background"])
         if self.matte_path and os.path.exists(bpy.path.abspath(self.matte_path)):
             image = bpy.data.images.load(bpy.path.abspath(self.matte_path), check_existing=True)
             matte = tree.nodes.new("CompositorNodeImage")
             matte.image = image
             matte.location = (-400, -300)
-            tree.links.new(matte.outputs["Image"], alpha.inputs[1])
-        tree.links.new(alpha.outputs["Image"], output.inputs["Image"])
+            tree.links.new(matte.outputs["Image"], alpha.inputs["Foreground"])
+        if output.inputs:
+            tree.links.new(alpha.outputs["Image"], output.inputs[0])
         self.report({"INFO"}, "Track matte wired")
         return {"FINISHED"}
 
@@ -207,8 +246,10 @@ class MOTION_OT_queue_render(bpy.types.Operator):
 
     def execute(self, context):
         scene = context.scene
-        scene.render.filepath = bpy.path.abspath(self.directory)
-        scene.render.image_settings.file_format = "FFMPEG"
+        folder = bpy.path.abspath(self.directory)
+        os.makedirs(folder, exist_ok=True)
+        _set_video_output(scene)
+        scene.render.filepath = os.path.join(folder, (scene.name or "scene").replace("/", "_") + ".mp4")
         bpy.ops.render.render(animation=True)
         self.report({"INFO"}, "Rendered to %s" % scene.render.filepath)
         return {"FINISHED"}

@@ -43,10 +43,10 @@ def _clip_area(context):
 
 def _ensure_clip(context):
     scene = context.scene
-    clip = scene.clip
+    clip = scene.active_clip
     if clip is None and bpy.data.movieclips:
         clip = bpy.data.movieclips[-1]
-        scene.clip = clip
+        scene.active_clip = clip
     return clip
 
 
@@ -63,7 +63,7 @@ class MOCAP_OT_load_clip(bpy.types.Operator, ImportHelper):
             self.report({'ERROR'}, "file not found")
             return {'CANCELLED'}
         clip = bpy.data.movieclips.load(path)
-        context.scene.clip = clip
+        context.scene.active_clip = clip
         context.scene.frame_start = 1
         context.scene.frame_end = max(1, clip.frame_duration)
 

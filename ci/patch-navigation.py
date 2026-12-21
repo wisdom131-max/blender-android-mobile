@@ -620,6 +620,21 @@ def patch_drag_orbit():
         return
     block = '''
 
+class TOUCH_OT_orbit(bpy.types.Operator):
+    bl_idname = "touch.orbit"
+    bl_label = "Orbit"
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.type == 'VIEW_3D'
+
+    def invoke(self, context, event):
+        region = context.region
+        if region is None or region.type != 'WINDOW':
+            return {'CANCELLED'}
+        return bpy.ops.view3d.rotate('INVOKE_DEFAULT')
+
+
 def _enforce_orbit():
     """The drag belongs to the orbit: clear every other unmodified left-drag."""
     try:
@@ -638,13 +653,16 @@ def _enforce_orbit():
                     item.value = 'CLICK'
                 except Exception:
                     pass
-        if not any(i.idname == "view3d.rotate" and i.type == 'LEFTMOUSE'
-                   for i in km.keymap_items):
-            km.keymap_items.new("view3d.rotate", 'LEFTMOUSE', 'CLICK_DRAG')
+        for item in list(km.keymap_items):
+            if item.idname == "view3d.rotate" and item.type == 'LEFTMOUSE':
+                km.keymap_items.remove(item)
+        km.keymap_items.new("touch.orbit", 'LEFTMOUSE', 'CLICK_DRAG')
     except Exception:
         pass
 '''
     text = text.replace("def _apply_prisma_navigation():", block.strip("\n") + "\n\n\ndef _apply_prisma_navigation():", 1)
+    text = text.replace("    TOUCH_OT_face_push,\n",
+                        "    TOUCH_OT_face_push,\n    TOUCH_OT_orbit,\n", 1)
     text = text.replace("            _apply_prisma_navigation()", "            _apply_prisma_navigation()\n            _enforce_orbit()", 1)
     ADDON.write_text(text, encoding="utf-8")
     print("  nav patch: drag orbit enforced")

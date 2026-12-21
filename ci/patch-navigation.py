@@ -225,6 +225,14 @@ def patch_header():
             key_anchor + "  /* Press and release a key, for gestures that stand in for shortcuts. */\n"
                          "  void touchSendKey(GHOST_TKey key);\n",
             1)
+    if "touch_last_tap_ms_" not in text:
+        text = text.replace(
+            "  bool touch_grab_active_ = false;\n",
+            "  bool touch_grab_active_ = false;\n"
+            "  /* Double tap frames what was tapped: Prisma3D's MouseDoubleUp. */\n"
+            "  uint64_t touch_last_tap_ms_ = 0;\n"
+            "  int32_t touch_last_tap_x_ = 0, touch_last_tap_y_ = 0;\n", 1)
+        print("  nav patch: header double-tap fields")
     HEADER.write_text(text, encoding="utf-8")
     print("  nav patch: header updated")
 
@@ -421,6 +429,34 @@ def patch_ghost():
     if old_drop in text:
         text = text.replace(old_drop, new_drop, 1)
         changed.append("scroll end")
+
+    # 5. double tap frames what was tapped (Prisma3D's MouseDoubleUp)
+    tap_old = ("      if (touch_pending_) {\n"
+               "        touch_pending_ = false;\n"
+               "        touchSendButton(GHOST_kButtonMaskLeft, GHOST_kEventButtonDown);\n"
+               "      }")
+    tap_new = ("      if (touch_pending_) {\n"
+               "        touch_pending_ = false;\n"
+               "        /* A second tap in nearly the same place, soon after the first, is Prisma3D's\n"
+               "         * double tap: the tap selects, then the view frames the selection. */\n"
+               "        const uint64_t now_ms = getMilliSeconds();\n"
+               "        const bool again = (now_ms - touch_last_tap_ms_) <= 320 &&\n"
+               "                           abs(x - touch_last_tap_x_) <= 48 &&\n"
+               "                           abs(y - touch_last_tap_y_) <= 48;\n"
+               "        touchSendButton(GHOST_kButtonMaskLeft, GHOST_kEventButtonDown);\n"
+               "        if (again) {\n"
+               "          touchSendKey(GHOST_kKeyNumpadPeriod);\n"
+               "          touch_last_tap_ms_ = 0;\n"
+               "        }\n"
+               "        else {\n"
+               "          touch_last_tap_ms_ = now_ms;\n"
+               "          touch_last_tap_x_ = x;\n"
+               "          touch_last_tap_y_ = y;\n"
+               "        }\n"
+               "      }")
+    if "touch_last_tap_ms_" not in text and tap_old in text:
+        text = text.replace(tap_old, tap_new, 1)
+        changed.append("double tap")
 
     if changed:
         GHOST.write_text(text, encoding="utf-8")

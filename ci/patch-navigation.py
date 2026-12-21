@@ -370,11 +370,19 @@ def patch_ghost():
         pushEvent(std::make_unique<GHOST_EventCursor>(
             getMilliSeconds(), GHOST_kEventCursorMove, window_, x, y, GHOST_TABLET_DATA_NONE));"""
     new_three = """        touch_three_pending_ = false;
-        /* Three fingers scroll. Two fingers already orbit and pan, so a third one spent on a
-         * second kind of pan bought nothing, while a long menu had no way to scroll at all. */
-        touch_scroll_active_ = true;
-        touch_scroll_last_y_ = touch_three_y_;
-        touch_scroll_accum_ = 0.0f;"""
+        /* Strictly Prisma3D: there is no three-finger scroll in its vocabulary, so none here.
+         * The third finger goes back to Prisma's own pan. */
+        pushEvent(std::make_unique<GHOST_EventCursor>(getMilliSeconds(),
+                                                      GHOST_kEventCursorMove,
+                                                      window_,
+                                                      touch_three_x_,
+                                                      touch_three_y_,
+                                                      GHOST_TABLET_DATA_NONE));
+        touchSendShift(true);
+        touchSendButton(GHOST_kButtonMaskMiddle, GHOST_kEventButtonDown);
+        touch_pan_active_ = true;
+        pushEvent(std::make_unique<GHOST_EventCursor>(
+            getMilliSeconds(), GHOST_kEventCursorMove, window_, x, y, GHOST_TABLET_DATA_NONE));"""
     if old_three in text:
         text = text.replace(old_three, new_three, 1)
         changed.append("three-finger scroll start")
@@ -391,22 +399,7 @@ def patch_ghost():
       touch_three_pending_ = false;
       touchEndPan();
     }"""
-    new_cursor = """    if (touch_scroll_active_ && action == AMOTION_EVENT_ACTION_MOVE) {
-      touch_scroll_accum_ += float(y - touch_scroll_last_y_);
-      touch_scroll_last_y_ = y;
-      while (touch_scroll_accum_ >= TOUCH_SCROLL_STEP_PX) {
-        pushEvent(std::make_unique<GHOST_EventWheel>(
-            getMilliSeconds(), window_, GHOST_kEventWheelAxisVertical, 1));
-        touch_scroll_accum_ -= TOUCH_SCROLL_STEP_PX;
-      }
-      while (touch_scroll_accum_ <= -TOUCH_SCROLL_STEP_PX) {
-        pushEvent(std::make_unique<GHOST_EventWheel>(
-            getMilliSeconds(), window_, GHOST_kEventWheelAxisVertical, -1));
-        touch_scroll_accum_ += TOUCH_SCROLL_STEP_PX;
-      }
-    }
-
-    if (action == AMOTION_EVENT_ACTION_POINTER_UP || action == AMOTION_EVENT_ACTION_UP ||
+    new_cursor = """    if (action == AMOTION_EVENT_ACTION_POINTER_UP || action == AMOTION_EVENT_ACTION_UP ||
         action == AMOTION_EVENT_ACTION_CANCEL)
     {
       if (touch_three_pending_ && action != AMOTION_EVENT_ACTION_CANCEL &&
@@ -415,7 +408,7 @@ def patch_ghost():
         touchSendFullArea();
       }
       touch_three_pending_ = false;
-      touch_scroll_active_ = false;
+      touchEndPan();
     }"""
     if old_cursor in text:
         text = text.replace(old_cursor, new_cursor, 1)
@@ -490,7 +483,13 @@ def _touch_set_drag_mode(rect_select):
             if item.type == 'LEFTMOUSE' and item.value == 'CLICK_DRAG':
                 km.keymap_items.remove(item)
         if rect_select:
-            km.keymap_items.new("view3d.select_box", 'LEFTMOUSE', 'CLICK_DRAG')
+            # Prisma3D adds what the box touches to the selection instead of replacing it
+            # (_isMultiSelectPress), so the box does the same here.
+            item = km.keymap_items.new("view3d.select_box", 'LEFTMOUSE', 'CLICK_DRAG')
+            try:
+                item.properties.mode = 'ADD'
+            except Exception:
+                pass
         else:
             km.keymap_items.new("view3d.rotate", 'LEFTMOUSE', 'CLICK_DRAG')
     except Exception:

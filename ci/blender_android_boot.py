@@ -50,8 +50,57 @@ def _log(message):
         pass
 
 
+def _ca_bundle():
+    """Build one PEM bundle from Android's system store, once.
+
+    Python ships here without a certificate list, so every secure request fails
+    before it leaves the phone. Android keeps its certificates as individual
+    hashed files; joining them gives OpenSSL the bundle it expects.
+    """
+    import glob
+    import os
+    target = os.path.join(os.path.expanduser("~"), ".blender_ca.pem")
+    if os.path.exists(target) and os.path.getsize(target) > 1024:
+        return target
+    chunks = []
+    for path in sorted(glob.glob("/system/etc/security/cacerts/*")):
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError:
+            continue
+        if b"BEGIN CERTIFICATE" in data:
+            chunks.append(data)
+    if not chunks:
+        return None
+    try:
+        with open(target, "wb") as handle:
+            handle.write(b"\n".join(chunks))
+    except OSError:
+        return None
+    return target
+
+
+def _wire_network():
+    """Point Python at the certificates and let Blender go online."""
+    import os
+    bundle = _ca_bundle()
+    if bundle:
+        os.environ["SSL_CERT_FILE"] = bundle
+        os.environ["REQUESTS_CA_BUNDLE"] = bundle
+        os.environ["CURL_CA_BUNDLE"] = bundle
+    else:
+        os.environ.setdefault("SSL_CERT_DIR", "/system/etc/security/cacerts")
+    try:
+        bpy.context.preferences.system.use_online_access = True
+    except Exception:
+        pass
+    return bundle
+
+
 def _enable_all():
     import addon_utils
+    bundle = _wire_network()
 
     report = []
     for name in ADDONS:

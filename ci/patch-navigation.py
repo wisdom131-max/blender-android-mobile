@@ -561,7 +561,6 @@ class TOUCH_OT_face_push(bpy.types.Operator):
             '                     depress=bool(prefs.rect_select) if prefs else False)',
             '        col.operator("touch.multi_select", text="Multi select", icon=\'SELECT_SET\',\n'
             '                     depress=bool(prefs.rect_select) if prefs else False)\n'
-            '        col.operator("touch.viewport_only", text="Viewport only", icon=\'FULLSCREEN_ENTER\')\n'
             '        col.operator("touch.face_push", text="Push face", icon=\'FACESEL\')', 1)
         ADDON.write_text(text, encoding="utf-8")
         print("  nav patch: multi-select, viewport-only and face-push added")

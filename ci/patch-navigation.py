@@ -198,6 +198,8 @@ def patch_header():
         "  float touch_scroll_accum_ = 0.0f;\n"
         "  /* A hold that then moves grabs the selection instead of opening a menu. */\n"
         "  bool touch_hold_ready_ = false;\n"
+        "  /* A grab is running: the move is modal and the finger is carrying it. */\n"
+        "  bool touch_grab_active_ = false;\n"
     )
     text = text.replace(anchor, anchor + extra, 1)
     key_anchor = "  void touchSendShift(bool down);\n"
@@ -267,14 +269,21 @@ def patch_ghost():
           (abs(x - touch_down_x_) > TOUCH_SLOP_PX || abs(y - touch_down_y_) > TOUCH_SLOP_PX))
       {
         touch_hold_ready_ = false;
+        /* Prisma3D selects whatever the finger is on, then moves it. Do the same, in that
+         * order: put the cursor where the finger landed, click to select, start Blender's
+         * Move, and from then on the finger drives it. The button is deliberately NOT held
+         * down here: a press during a modal transform confirms it, which would end the move
+         * before it started. The release sends the confirming click instead. */
         pushEvent(std::make_unique<GHOST_EventCursor>(getMilliSeconds(),
                                                       GHOST_kEventCursorMove,
                                                       window_,
                                                       touch_down_x_,
                                                       touch_down_y_,
                                                       GHOST_TABLET_DATA_NONE));
-        touchSendKey(GHOST_kKeyG);
         touchSendButton(GHOST_kButtonMaskLeft, GHOST_kEventButtonDown);
+        touchSendButton(GHOST_kButtonMaskLeft, GHOST_kEventButtonUp);
+        touchSendKey(GHOST_kKeyG);
+        touch_grab_active_ = true;
         pushEvent(std::make_unique<GHOST_EventCursor>(
             getMilliSeconds(), GHOST_kEventCursorMove, window_, x, y, GHOST_TABLET_DATA_NONE));
         return 1;
@@ -291,6 +300,18 @@ def patch_ghost():
       if (touch_pending_) {"""
     new_up = """    case AMOTION_EVENT_ACTION_UP:
     case AMOTION_EVENT_ACTION_CANCEL:
+      /* The finger lifting ends the move: a click confirms it, a cancel abandons it. */
+      if (touch_grab_active_) {
+        touch_grab_active_ = false;
+        if (action == AMOTION_EVENT_ACTION_CANCEL) {
+          touchSendKey(GHOST_kKeyEsc);
+        }
+        else {
+          touchSendButton(GHOST_kButtonMaskLeft, GHOST_kEventButtonDown);
+          touchSendButton(GHOST_kButtonMaskLeft, GHOST_kEventButtonUp);
+        }
+        return 1;
+      }
       /* A hold that never moved is the context menu. */
       if (touch_hold_ready_) {
         touch_hold_ready_ = false;

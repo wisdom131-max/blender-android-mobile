@@ -54,17 +54,8 @@ install_addon input_pack
 install_addon mocap_pack
 
 mkdir -p "$SRC/scripts/startup"
-cat > "$SRC/scripts/startup/blender_android_boot.py" <<'PY'
-"""Enable the Android build's add-ons on first launch."""
-import addon_utils
-
-for _name in ("sculta_bridge", "perf_governor", "ae_pack",
-              "touch_ui", "import_hub", "terrain_erosion", "input_pack", "mocap_pack"):
-    try:
-        addon_utils.enable(_name, default_set=True)
-    except Exception:
-        pass
-PY
+cp "$HERE/blender_android_boot.py" "$SRC/scripts/startup/blender_android_boot.py"
+echo "  add-on boot script installed (timer, logged, owns autosave)"
 echo "  startup autoload written"
 
 # 4. runtime render divisor --------------------------------------------------

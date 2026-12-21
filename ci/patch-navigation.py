@@ -603,6 +603,53 @@ class TOUCH_OT_face_push(bpy.types.Operator):
 
 
 
+def patch_drag_orbit():
+    """Make a one-finger drag orbit and nothing else.
+
+    Blender ships several unmodified left-mouse drag bindings in the 3D View
+    (selection tweak, box select tweak). Whichever fires first wins, so orbit
+    only felt reliable when nothing else claimed the drag. This clears every
+    competing drag binding and gives the drag to the orbit alone.
+    """
+    if not ADDON.exists():
+        print("  nav patch: touch add-on missing, drag orbit skipped")
+        return
+    text = ADDON.read_text(encoding="utf-8")
+    if "_enforce_orbit" in text:
+        print("  nav patch: drag orbit already enforced")
+        return
+    block = '''
+
+def _enforce_orbit():
+    """The drag belongs to the orbit: clear every other unmodified left-drag."""
+    try:
+        km = bpy.context.window_manager.keyconfigs.active.keymaps.get("3D View")
+        if km is None:
+            return
+        for item in list(km.keymap_items):
+            if item.type != 'LEFTMOUSE':
+                continue
+            if item.any or item.ctrl or item.shift or item.alt or item.oskey:
+                continue
+            if item.value == 'CLICK_DRAG' and item.idname != "view3d.rotate":
+                km.keymap_items.remove(item)
+            elif item.idname.startswith("view3d.select") and item.value != 'CLICK':
+                try:
+                    item.value = 'CLICK'
+                except Exception:
+                    pass
+        if not any(i.idname == "view3d.rotate" and i.type == 'LEFTMOUSE'
+                   for i in km.keymap_items):
+            km.keymap_items.new("view3d.rotate", 'LEFTMOUSE', 'CLICK_DRAG')
+    except Exception:
+        pass
+'''
+    text = text.replace("def _apply_prisma_navigation():", block.strip("\n") + "\n\n\ndef _apply_prisma_navigation():", 1)
+    text = text.replace("            _apply_prisma_navigation()", "            _apply_prisma_navigation()\n            _enforce_orbit()", 1)
+    ADDON.write_text(text, encoding="utf-8")
+    print("  nav patch: drag orbit enforced")
+
+
 def patch_service():
     if not JAVA_DIR.exists():
         print("  nav patch: java tree missing, service skipped")
@@ -705,6 +752,7 @@ if __name__ == "__main__":
     patch_header()
     patch_ghost()
     patch_addon()
+    patch_drag_orbit()
     patch_service()
     patch_manifest()
     patch_package_script()

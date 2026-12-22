@@ -23,6 +23,7 @@ ADDONS = (
     "terrain_erosion",
     "input_pack",
     "mocap_pack",
+    "mcp_bridge",
 )
 
 AUTOSAVE_SECONDS = 60

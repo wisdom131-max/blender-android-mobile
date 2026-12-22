@@ -548,6 +548,7 @@ ADDON_PANELS = (
     ("KEYS_PT_panel", "Big Keys (numbers)", 'EVENT_A'),
     ("PERF_PT_panel", "Performance", 'SETTINGS'),
     ("TOUCH_PT_panel", "Touch & Navigation", 'HAND'),
+    ("MCP_PT_panel", "MCP (agent control)", 'WORLD'),
 )
 
 

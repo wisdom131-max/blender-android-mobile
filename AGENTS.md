@@ -382,3 +382,38 @@ untested headless. The 6 s long-press menu and rectangle select need on-device c
 hold-then-drag selects, 6 s opens the menu, and the Add-ons menu opens each panel; get the log for
 any remaining crash; retune the Prisma multipliers if the inferred units feel wrong; decide whether
 remote asset libraries should be made to work on Android or stay hidden.
+
+### 2026-12-22 18:20 WAT — MCP audit and a Blender-side agent bridge (run #60)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified. No downgrades: host and
+target WITH_* stay identical.
+
+**Audit result — what MCP actually existed.** The only MCP in the build was the standalone Sculta
+server (`libsculta_mcp.so`, protocol 2024-11-05). Verified working by building `sculta-mcp` from
+`wisdom131-max/sculta` and driving it over stdio: `initialize` -> `tools/list` (4 tools: eval,
+inspect, tx, export) -> `tools/call eval` which built a real 20x20x10 solid. So Sculta MCP is
+sound, but it models solids; it cannot move an object, change a render setting, or save this app.
+`ae_pack`'s docstring claimed its operators were "callable over MCP" — that was never implemented.
+
+**Added `addon/mcp_bridge`** so an agent can drive the app itself:
+- Newline-delimited JSON-RPC 2.0 over loopback TCP (default 127.0.0.1:9876). Loopback only,
+  because an external agent cannot attach to a process's stdin on Android.
+- Threading: bpy is not safe off the main thread, so requests needing Blender are queued and run
+  by a 50 ms timer on the main thread while the socket thread waits on an Event.
+- 11 tools: blender_status, blender_objects, blender_select, blender_add, blender_transform,
+  blender_delete, blender_operator, blender_execute, blender_render, blender_save, blender_open.
+- `blender_execute` is the escape hatch for anything the named tools miss.
+
+**Verified in real headless Blender 5.0.1:** all 11 tools exercised (including a real PNG render),
+protocol errors for unknown tool/method, clean `isError` for a bad operator and a missing object,
+a genuine socket round trip with 4 requests served and the created object really present in the
+scene, and all 9 add-ons registering together with all 9 Add-ons menu entries resolving.
+
+**Bug found by the socket test:** `blender_add` passed `size=` to every primitive, but only cube
+and plane accept it; torus needs major/minor_radius and the rest need radius/radius1. Fixed with
+per-primitive kwargs and re-verified across all six primitives.
+
+**Files:** `addon/mcp_bridge/__init__.py` (new), `addon/touch_ui/__init__.py` (menu entry),
+`ci/apply-integration.sh` (install), `ci/blender_android_boot.py` (enable at boot).
+
+**Next:** on-device check that the bridge autostarts and that an agent can connect on 9876.

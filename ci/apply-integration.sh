@@ -52,6 +52,7 @@ install_addon import_hub
 install_addon terrain_erosion
 install_addon input_pack
 install_addon mocap_pack
+install_addon mcp_bridge
 
 mkdir -p "$SRC/scripts/startup"
 cp "$HERE/blender_android_boot.py" "$SRC/scripts/startup/blender_android_boot.py"

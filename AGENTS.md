@@ -528,3 +528,40 @@ target WITH_* stay identical. No sub-agents used.
 
 **Verified:** 9/9 add-ons, tools/list 29, 11/11 headless tool calls succeed, socket round trip
 returns 29 tools and asset_search works over the wire. Files: addon/mcp_bridge/__init__.py.
+
+### 2026-12-22 19:20 WAT — APK updates now install over the old copy (run #63)
+
+**Rules reminder:** deps job untouched. `build-full.yml` modified ONLY to pass the keystore and to
+guard the signature; no job, step or build flag removed. No downgrades.
+
+**Symptom:** every update failed with "App not installed", so the owner had to uninstall, which wiped
+their settings.
+
+**Cause:** the packager signs with `$BUILD_BASE/android-debug.keystore` and only generates a key when
+that file is missing. `$BUILD_BASE` is recreated on every run, so every build got a brand-new
+signature. Android refuses to install an APK whose signature differs from the installed one.
+`apply-integration.sh` already honoured `BLENDER_ANDROID_KEYSTORE` and a committed key existed at
+`ci/android-debug.keystore`, but that variable was set only in `ci/build-full.yml`. The workflow
+GitHub actually runs is `.github/workflows/build-full.yml`, and its Build APK step did not pass it.
+
+**Proof it was wrong:** the published APK's certificate is
+`29:30:7E:4D:0F:02:E5:EE:1B:08:0C:52:1F:EB:2C:88:FB:74:47:0B:31:F1:24:78:AC:AD:6C:DE:4B:14:6E:A7`
+while the committed keystore is
+`86:FC:06:5A:B8:EA:52:E8:6D:FE:00:D2:A5:41:73:5C:C1:71:86:CF:2E:C0:95:F1:48:DB:D6:19:86:EC:E5:CC`.
+
+**Fix:**
+1. `.github/workflows/build-full.yml` Build APK step now sets
+   `BLENDER_ANDROID_KEYSTORE: ${{ github.workspace }}/ci/android-debug.keystore`.
+2. The verify step compares the APK certificate against the keystore and fails with an explicit
+   `::error::` on mismatch, so a non-updatable APK can never be published silently again.
+
+**Verified:** keystore is PKCS12, alias `androiddebugkey`, password `android`; jarsigner with those
+credentials produces exactly the keystore's certificate, so `apksigner --ks-pass pass:android
+--key-pass pass:android` will work. The apply-integration patch rewrites `package.sh`'s `KS=` line
+correctly and the regenerate branch is guarded by `[ ! -f "$KS" ]`, which is false once the variable
+points at the committed file. The new guard, run against the currently published APK, correctly
+reports MISMATCH.
+
+**Owner action:** one last uninstall is unavoidable, because the installed copy carries an old
+ephemeral key. Install run #63 after uninstalling; every update after that will install normally and
+keep settings.

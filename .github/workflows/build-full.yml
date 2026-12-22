@@ -470,6 +470,12 @@ jobs:
           BLENDER_ANDROID_FLAVOUR: -fullfast
           BLENDER_ANDROID_APPLICATION_ID: org.blender.blender.fullfast
           BLENDER_ANDROID_DEBUGGABLE: "0"
+          # The committed key. Without this the packager falls back to
+          # $BUILD_BASE/android-debug.keystore, which is recreated every run, so each
+          # build got a brand-new signature and Android refused to install it over
+          # the previous one ("App not installed"), forcing an uninstall that wiped
+          # the user's settings.
+          BLENDER_ANDROID_KEYSTORE: ${{ github.workspace }}/ci/android-debug.keystore
         run: |
           export PATH="$(dirname "$(find "$BUILD_BASE" -path '*python-host-install/bin/python3*' -type f | head -1)"):$PATH"
           bash build_files/android/build_apk.sh fullfast
@@ -482,6 +488,19 @@ jobs:
           echo "candidates:"; ls -lS "$BUILD_BASE"/android_apk_stage_*/*.apk
           echo "APK: $APK"
           ls -lh "$APK"
+          # Guard the update path: an APK signed with any other key cannot install
+          # over an existing copy, and the only recovery is an uninstall.
+          KEYSTORE="${{ github.workspace }}/ci/android-debug.keystore"
+          KT="$(command -v keytool || true)"
+          [ -n "$KT" ] || KT="${JAVA_HOME:-/usr/lib/jvm/default-java}/bin/keytool"
+          WANT="$("$KT" -list -v -keystore "$KEYSTORE" -storepass android 2>/dev/null | awk '/SHA256:/{print $2; exit}')"
+          GOT="$("$KT" -printcert -jarfile "$APK" 2>/dev/null | awk '/SHA256:/{print $2; exit}')"
+          echo "keystore cert: $WANT"
+          echo "apk cert:      $GOT"
+          if [ -n "$WANT" ] && [ "$WANT" != "$GOT" ]; then
+            echo "::error::APK is signed with a different key than ci/android-debug.keystore, so it cannot install over an existing copy"
+            exit 1
+          fi
           if unzip -l "$APK" | grep -qE "libsculta|sculta_bridge"; then
             echo "sculta is inside the APK"
           else

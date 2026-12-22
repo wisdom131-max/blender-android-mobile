@@ -704,10 +704,6 @@ python3 "$HERE/patch-draw-debug.py" "$SRC"
 # finger count and never competes with the two and three finger gestures.
 python3 "$HERE/patch-touch-orbit.py" "$SRC"
 
-# Two-finger pan and pinch were delivered as MOUSEPAN/MOUSEZOOM, which are not
-# bindable keymap events, so they matched no operator and did nothing.
-python3 "$HERE/patch-trackpad-events.py" "$SRC"
-
 # Landscape only: a portrait window reflows every panel into an unusable column.
 python3 "$HERE/patch-orientation.py" "$SRC"
 

@@ -677,3 +677,47 @@ pan/pinch, one-finger orbit, rest-then-drag box select and the 4.5s menu; confir
 menubar shows Sculta and Motion FX; confirm `blender_screenshot`, `blender_viewport_render` and
 undo/redo on device; finish auditing the remaining add-ons; decide whether to move autosave to
 shared storage so a deliberate reinstall keeps work.
+
+### 2026-12-22 23:45 WAT — CORRECTION: run #65 was red, and blocker 1 was a misdiagnosis (run #67)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**Run #65 failed, and it was my fault.** `Build APK` stopped at
+`wm_event_system.cc:6258: error: use of undeclared identifier 'TRACKPADPAN'` (and the same for
+`TRACKPADZOOM`). `ci/patch-trackpad-events.py` is removed and the build is expected green again.
+
+**The diagnosis in the entry above was wrong. Do not repeat it.** `TRACKPADPAN` is not a C++
+identifier at all. `wm_event_types.hh` defines only `MOUSEPAN = 0x000e` and `MOUSEZOOM = 0x000f`,
+and `rna_wm.cc` maps them for the keymap UI:
+
+    {MOUSEPAN, "TRACKPADPAN", 0, ...},
+    {MOUSEZOOM, "TRACKPADZOOM", 0, ...},
+
+So "TRACKPADPAN" is only the RNA *display name* of the `MOUSEPAN` event. A keymap item stored as
+`TRACKPADPAN` **is** a `MOUSEPAN` event, which means `view3d.move` / `view3d.zoom` / `view2d.pan`
+were always bound to the event the port emits. Two-finger pan and pinch were never unmapped, and
+the "zero occurrences of MOUSEPAN in blender_default.py" evidence I used only proved that the file
+spells it `TRACKPADPAN`.
+
+**What actually broke two-finger navigation** is the second blocker, which stands: the Python
+`touch.orbit` modal that `patch-navigation.py` injected on the left press. A modal operator holds
+the event stream while it runs, so the trackpad events for the second finger never reached the 3D
+view. With that gone and one-finger orbit decided in C++ instead, two and three finger events
+arrive normally.
+
+**Kept from #65** (all verified compiling in the #65 log, `GHOST_SystemAndroid.cc` built with only
+an unused-constant warning): one-finger drag presses MIDDLE so Blender's own `view3d.rotate` runs;
+`TOUCH_LONG_PRESS_MS` 4500 with a separate `TOUCH_SELECT_REST_MS` 250 for box select; the guards
+that stop `patch-navigation.py` re-injecting `touch.orbit` and hold-to-grab.
+
+**Files:** `ci/patch-trackpad-events.py` (deleted), `ci/apply-integration.sh`, `AGENTS.md`.
+
+**Next on roadmap:** confirm run #67 green; owner to verify on the phone that the app stays
+landscape and never goes portrait, turning 180 degrees is seamless, two-finger pan and pinch work
+(and whether the direction needs the Trackpad Scroll Direction preference flipped), one-finger drag
+orbits, rest-then-drag box-selects, a 4.5s hold opens the menu; confirm the Add-ons menubar shows
+Sculta and Motion FX; confirm `blender_screenshot`, `blender_viewport_render` and undo/redo on
+device; investigate the unused `TOUCH_SCROLL_STEP_PX` warning (the three-finger scroll helper is
+declared but its use site did not apply); finish auditing the remaining add-ons; decide whether to
+move autosave to shared storage so a deliberate reinstall keeps work.

@@ -18,7 +18,10 @@ result. Pure metadata requests answer immediately.
 import json
 import os
 import queue
+import shutil
 import socket
+import subprocess
+import tempfile
 import threading
 import traceback
 
@@ -110,6 +113,46 @@ def _tool_defs():
              "Save the .blend to a path.", {"filepath": {"type": "string"}}, []),
         tool("blender_open",
              "Open a .blend file.", {"filepath": {"type": "string"}}, ["filepath"]),
+        tool("blender_summary",
+             "Blend-file summary: datablock counts, missing files, linked libraries, dirty state."),
+        tool("blender_screenshot",
+             "Capture the Blender window (or one area) to a PNG so you can see the result.",
+             {"path": {"type": "string"}, "area": {"type": "boolean"}}),
+        tool("blender_viewport_render",
+             "Render the viewport to a PNG. Much faster than a full render.",
+             {"path": {"type": "string"}, "view": {"type": "boolean"}}),
+        tool("blender_api_search",
+             "Search the live bpy API (types and operators) by name and return docstrings.",
+             {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"]),
+        tool("blender_jump",
+             "Move the interface: switch the current area type, or select and frame an object.",
+             {"space_type": {"type": "string", "description": "e.g. VIEW_3D, NODE_EDITOR, IMAGE_EDITOR"},
+              "frame": {"type": "string", "description": "object name to select"}}),
+        tool("sculta_eval",
+             "Build geometry with the Sculta engine and return its JSON observation.",
+             {"code": {"type": "string"}, "unit": {"type": "string"},
+              "strict": {"type": "boolean"}, "scene": {"type": "boolean"},
+              "out": {"type": "string"}}, ["code"]),
+        tool("sculta_inspect",
+             "Inspect a mesh file (glb/obj/stl) with the Sculta engine.",
+             {"path": {"type": "string"}, "unit": {"type": "string"}}, ["path"]),
+        tool("sculta_render",
+             "Render a Sculta preview PNG of the part your code builds.",
+             {"code": {"type": "string"}, "path": {"type": "string"},
+              "size": {"type": "integer"}, "view": {"type": "string"},
+              "unit": {"type": "string"}, "scene": {"type": "boolean"}}, ["code"]),
+        tool("sculta_export",
+             "Export a Sculta build to a mesh file (glb/step/3mf/stl/obj/svg/blend).",
+             {"code": {"type": "string"}, "path": {"type": "string"},
+              "unit": {"type": "string"}, "scene": {"type": "boolean"}}, ["code", "path"]),
+        tool("sculta_spec",
+             "Read the Sculta language reference, so you can write correct Sculta code.",
+             {"topic": {"type": "string"}}),
+        tool("sculta_build",
+             "Build with Sculta and import the result into this Blender scene as real geometry.",
+             {"code": {"type": "string"}, "name": {"type": "string"},
+              "unit": {"type": "string"}, "scene": {"type": "boolean"},
+              "material": {"type": "string"}}, ["code"]),
     ]
 
 
@@ -280,7 +323,270 @@ def _t_open(filepath):
     return {"opened": filepath, "objects": len(bpy.data.objects)}
 
 
+# --------------------------------------------------------------------------- perception, knowledge, Sculta
+
+def _native_lib_dirs():
+    """Directories Android lets us execute from, discovered from the live process map."""
+    dirs = []
+    try:
+        with open("/proc/self/maps", "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if "libblender.so" in line or "/lib/arm64" in line:
+                    d = os.path.dirname(line.split()[-1])
+                    if d and d not in dirs:
+                        dirs.append(d)
+    except OSError:
+        pass
+    return dirs
+
+
+def _sculta_bin():
+    """Find the Sculta engine: env override, then the APK native lib dir, then PATH."""
+    cands = [os.environ.get("SCULTA_BIN", "")]
+    for d in _native_lib_dirs():
+        cands += [os.path.join(d, "libsculta.so"), os.path.join(d, "sculta")]
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return shutil.which("sculta") or ""
+
+
+def _sculta_run(args, timeout=120, stdin_text=None):
+    binary = _sculta_bin()
+    if not binary:
+        raise RuntimeError("Sculta engine not found. Set SCULTA_BIN to libsculta.so "
+                           "(it ships in the APK native lib directory).")
+    proc = subprocess.run([binary] + args, input=stdin_text, capture_output=True,
+                          text=True, timeout=timeout)
+    out = (proc.stdout or "").strip()
+    err = (proc.stderr or "").strip()
+    if proc.returncode != 0 and not out:
+        raise RuntimeError("sculta %s failed (%d): %s" % (args[0], proc.returncode, err[:400]))
+    return out
+
+
+def _sculta_json(args, stdin_text=None, timeout=120):
+    raw = _sculta_run(args, timeout=timeout, stdin_text=stdin_text)
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return {"raw": raw}
+
+
+def _t_sculta_eval(code, unit="m", strict=True, scene=False, out=None):
+    args = ["eval", "-u", unit, "--json"]
+    args.append("--strict" if strict else "--no-strict")
+    if scene:
+        args.append("--scene")
+    if out:
+        args += ["-o", out]
+    args.append("-")
+    return _sculta_json(args, stdin_text=code)
+
+
+def _t_sculta_inspect(path, unit="m"):
+    return _sculta_json(["inspect", "-u", unit, "--json", path])
+
+
+def _t_sculta_render(code, path=None, size=512, view="quad", unit="m", scene=False):
+    target = path or os.path.join(tempfile.gettempdir(), "sculta_preview.png")
+    args = ["eval", "-u", unit, "--render", target, "--size", str(int(size)), "--view", view]
+    if scene:
+        args.append("--scene")
+    args.append("-")
+    _sculta_run(args, stdin_text=code)
+    if not os.path.exists(target):
+        raise RuntimeError("sculta produced no PNG at %s" % target)
+    return {"filepath": target, "size": os.path.getsize(target)}
+
+
+def _t_sculta_export(code, path, unit="m", scene=False):
+    args = ["eval", "-u", unit, "-o", path]
+    if scene:
+        args.append("--scene")
+    args.append("-")
+    _sculta_run(args, stdin_text=code)
+    if not os.path.exists(path):
+        raise RuntimeError("sculta produced no file at %s" % path)
+    return {"filepath": path, "bytes": os.path.getsize(path)}
+
+
+def _t_sculta_spec(topic=None):
+    """Return the Sculta language reference. A bad topic must not fail the call:
+    the engine lists the valid topics in its error, which is more useful than a raise."""
+    if topic:
+        try:
+            return {"topic": topic, "spec": _sculta_run(["spec", str(topic)])[:8000]}
+        except RuntimeError as exc:
+            return {"topic": topic, "note": str(exc)[:300],
+                    "spec": _sculta_run(["spec"])[:8000]}
+    return {"spec": _sculta_run(["spec"])[:8000]}
+
+
+def _t_sculta_build(code, name="ScultaPart", unit="m", scene=True, material=None):
+    """Build in Sculta, export GLB, import it into this Blender scene.
+
+    This is what makes Sculta usable from the same connection: the agent writes
+    Sculta code, and the resulting solid lands in the scene as real geometry.
+    """
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(name)) or "ScultaPart"
+    target = os.path.join(tempfile.gettempdir(), "sculta_%s.glb" % safe)
+    if os.path.exists(target):
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+    args = ["eval", "-u", unit, "-o", target]
+    if scene:
+        args.append("--scene")
+    args.append("-")
+    _sculta_run(args, stdin_text=code)
+    if not os.path.exists(target):
+        raise RuntimeError("sculta produced no GLB at %s" % target)
+
+    before = set(bpy.data.objects.keys())
+    bpy.ops.import_scene.gltf(filepath=target)
+    added = [n for n in bpy.data.objects.keys() if n not in before]
+
+    if material and added:
+        mat = bpy.data.materials.get(material) or bpy.data.materials.new(material)
+        for obj_name in added:
+            obj = bpy.data.objects.get(obj_name)
+            if obj and obj.type == 'MESH' and not obj.data.materials:
+                obj.data.materials.append(mat)
+
+    for obj_name in added:
+        obj = bpy.data.objects.get(obj_name)
+        if obj:
+            obj.name = obj_name if obj_name.startswith(safe) else "%s_%s" % (safe, obj_name)
+
+    return {"filepath": target, "imported": added, "objects": len(bpy.data.objects)}
+
+
+def _t_summary():
+    import collections
+    counts = collections.OrderedDict()
+    for coll in ("objects", "meshes", "materials", "images", "actions", "node_groups",
+                 "collections", "cameras", "lights", "curves", "armatures", "texts"):
+        seq = getattr(bpy.data, coll, None)
+        if seq is not None:
+            counts[coll] = len(seq)
+
+    missing = []
+    for img in bpy.data.images:
+        if img.source == 'FILE' and img.filepath and not img.packed_file:
+            full = bpy.path.abspath(img.filepath)
+            if full and not os.path.exists(full):
+                missing.append(img.filepath)
+
+    return {
+        "datablocks": counts,
+        "filepath": bpy.data.filepath or "(unsaved)",
+        "is_dirty": bool(bpy.data.is_dirty),
+        "missing_files": missing,
+        "linked_libraries": [lib.filepath for lib in bpy.data.libraries],
+        "scene": bpy.context.scene.name,
+        "frame": bpy.context.scene.frame_current,
+    }
+
+
+def _t_screenshot(path=None, area=False):
+    """Capture the window (or just the area under the cursor) to a PNG."""
+    target = path or os.path.join(tempfile.gettempdir(), "blender_screenshot.png")
+    if bpy.context.window is None:
+        raise RuntimeError("no window in this session; screenshots need the running app")
+    op = bpy.ops.screen.screenshot_area if area else bpy.ops.screen.screenshot
+    result = op(filepath=target)
+    if 'FINISHED' not in result:
+        raise RuntimeError("screenshot operator returned %s" % (result,))
+    return {"filepath": target, "bytes": os.path.getsize(target) if os.path.exists(target) else 0}
+
+
+def _t_viewport_render(path=None, view=False):
+    """Render what the viewport shows, which is much faster than a full render."""
+    target = path or os.path.join(tempfile.gettempdir(), "blender_viewport.png")
+    scene = bpy.context.scene
+    scene.render.filepath = target
+    scene.render.image_settings.file_format = 'PNG'
+    bpy.ops.render.opengl(write_still=True, view_context=bool(view))
+    if not os.path.exists(target):
+        raise RuntimeError("viewport render produced nothing at %s" % target)
+    return {"filepath": target, "bytes": os.path.getsize(target)}
+
+
+def _t_api_search(query, limit=15):
+    """Search the live bpy API surface, so the agent can look things up instead of guessing."""
+    q = str(query).lower()
+    limit = max(1, min(int(limit), 60))
+    hits = []
+
+    def describe(symbol, obj):
+        doc = (getattr(obj, "__doc__", "") or "").strip().splitlines()
+        hits.append({"symbol": symbol, "summary": doc[0].strip() if doc else ""})
+
+    for name in dir(bpy.types):
+        if q in name.lower():
+            describe("bpy.types." + name, getattr(bpy.types, name))
+            if len(hits) >= limit:
+                return {"query": query, "hits": hits}
+
+    for cat in dir(bpy.ops):
+        if cat.startswith("_"):
+            continue
+        try:
+            sub = getattr(bpy.ops, cat)
+        except Exception:
+            continue
+        for op in dir(sub):
+            if op.startswith("_"):
+                continue
+            symbol = "bpy.ops.%s.%s" % (cat, op)
+            if q in symbol.lower():
+                describe(symbol, getattr(sub, op))
+                if len(hits) >= limit:
+                    return {"query": query, "hits": hits}
+    return {"query": query, "hits": hits}
+
+
+def _t_jump(space_type=None, frame=None):
+    """Move the interface itself: switch the current area, or frame an object."""
+    changed = []
+    if space_type:
+        area = bpy.context.area
+        if area is None:
+            raise RuntimeError("no active area to switch")
+        try:
+            area.ui_type = space_type
+            changed.append("area=%s" % space_type)
+        except Exception:
+            area.type = space_type
+            changed.append("area=%s" % space_type)
+    if frame:
+        obj = bpy.data.objects.get(frame)
+        if obj is None:
+            raise ValueError("no object named %r" % frame)
+        for other in bpy.context.view_layer.objects:
+            other.select_set(False)
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        changed.append("selected=%s" % frame)
+    if not changed:
+        raise ValueError("give space_type or frame")
+    return {"changed": changed}
+
+
 _DISPATCH = {
+    "blender_summary": lambda **kw: _t_summary(),
+    "blender_screenshot": _t_screenshot,
+    "blender_viewport_render": _t_viewport_render,
+    "blender_api_search": _t_api_search,
+    "blender_jump": _t_jump,
+    "sculta_eval": _t_sculta_eval,
+    "sculta_inspect": _t_sculta_inspect,
+    "sculta_render": _t_sculta_render,
+    "sculta_export": _t_sculta_export,
+    "sculta_spec": _t_sculta_spec,
+    "sculta_build": _t_sculta_build,
     "blender_status": lambda **kw: _t_status(),
     "blender_objects": _t_objects,
     "blender_select": _t_select,

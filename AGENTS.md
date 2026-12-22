@@ -450,3 +450,44 @@ present in `bpy.data.objects`), `blender_execute` returned a value, bridge stder
 **Next on roadmap:** confirm run #60's APK; on-device check of the 6 s menu and rectangle select;
 retune Prisma multipliers if the inferred units feel wrong; decide whether to expose the bridge
 inside the APK (Termux-style) rather than requiring the agent to run it.
+
+### 2026-12-22 18:55 WAT — close the MCP gap and fold Sculta into the bridge (run #61)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified. No downgrades: host and
+target WITH_* stay identical.
+
+**Gap analysis against the official server.** The official Blender Lab server (20 tools + 6
+`_for_cli`) and community mcp-for-blender both had three things `mcp_bridge` lacked: perception
+(window/area screenshots, viewport render), knowledge (API + manual search), and interface
+navigation (jump to tab/object). It also had blend-file summaries. All now implemented.
+
+**New tools (11 added, 22 total):**
+- `blender_summary` — datablock counts, missing files, linked libraries, dirty state
+- `blender_screenshot` — window or area to PNG (needs a real window; clean error headless)
+- `blender_viewport_render` — OpenGL viewport render (needs a GL context; clean error headless)
+- `blender_api_search` — searches live `bpy.types` + `bpy.ops` names and returns docstrings
+- `blender_jump` — switch the current area type, or select/frame an object
+- `sculta_eval`, `sculta_inspect`, `sculta_render`, `sculta_export`, `sculta_spec`
+- `sculta_build` — **eval → GLB → import into the Blender scene**, so Sculta output becomes real
+  geometry in the same connection
+
+**Sculta integration.** `_sculta_bin()` resolves the engine from `SCULTA_BIN`, then the live
+`/proc/self/maps` native lib dirs (same approach as sculta_bridge, but self-contained so it works
+even with that add-on disabled), then PATH. Sculta CLI surface used: `eval/lint/render/draw/
+inspect/spec`, all with `--json`. `sculta_spec` degrades gracefully: an unknown topic returns the
+valid-topic list instead of raising.
+
+**Verified headless in Blender 5.0.1 with the real sculta binary (built from source):**
+- 9/9 add-ons register; tools/list = 22
+- 18/18 callable tools return success, 0 unexpected errors
+- `sculta_eval` box(20,20,10) → 8 verts / 6 faces; `sculta_render` → 6890 B PNG;
+  `sculta_export` → 1480 B GLB
+- `sculta_build` → `Bracket_result` present in `bpy.data.objects`
+- over a real socket: initialize ok, tools/list 22, `sculta_build` → `OverSocket_result` in scene
+- `blender_screenshot` / `blender_viewport_render` fail with explicit messages in background mode
+  (no window, no GL context) and are expected to work on the phone
+
+**Files:** addon/mcp_bridge/__init__.py, AGENTS.md
+
+**Next on roadmap:** phone verification of screenshots/viewport render; touch nav and chevron
+confirmation; retune Prisma multipliers if units feel wrong; verify run #60/#61 APKs.

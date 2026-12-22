@@ -846,14 +846,61 @@ def handle_request(request):
     return err(-32601, "unknown method %r" % method)
 
 
+def agent_config(transport="http"):
+    """The config block an agent needs, built from the live host and port."""
+    host, port = _state["host"], _state["port"]
+    if transport == "http":
+        return {"mcpServers": {"blender-android": {
+            "type": "http",
+            "url": "http://%s:%s/mcp" % (host, port),
+        }}}
+    return {"mcpServers": {"blender-android": {
+        "command": "python3",
+        "args": ["blender_mcp_stdio.py"],
+        "env": {"BLENDER_MCP_PORT": str(port)},
+    }}}
+
+
+def _config_page():
+    """Plain text served at / so setup needs no file copying and no editor."""
+    http_cfg = json.dumps(agent_config("http"), indent=2)
+    stdio_cfg = json.dumps(agent_config("stdio"), indent=2)
+    tools = ", ".join(t["name"] for t in _tool_defs())
+    return (
+        "blender-android MCP bridge\n"
+        "==========================\n\n"
+        "Running on %s:%s with %d tools.\n\n"
+        "Add this to your agent (works with no extra files):\n\n%s\n\n"
+        "If your agent only speaks stdio, use this instead and keep\n"
+        "blender_mcp_stdio.py beside it:\n\n%s\n\n"
+        "Tools:\n%s\n"
+        % (_state["host"], _state["port"], len(_tool_defs()), http_cfg, stdio_cfg, tools)
+    )
+
+
 class _Handler(object):
-    """Minimal newline-delimited JSON-RPC connection handler."""
+    """Serves both transports on one port.
+
+    A JSON-RPC line is what the stdio bridge sends. An HTTP request is what a
+    client that is configured with just a URL sends. The first byte tells them
+    apart, so one listener covers both and the agent never has to choose.
+    """
 
     def __init__(self, conn, addr):
         self.conn = conn
         self.addr = addr
 
     def serve(self):
+        try:
+            first = self.conn.recv(1, socket.MSG_PEEK)
+        except Exception:
+            first = b""
+        if first[:1] in (b"P", b"G", b"O", b"H", b"D"):
+            return self._serve_http()
+        return self._serve_jsonl()
+
+    # -- raw newline-delimited JSON-RPC (the stdio bridge) -------------------
+    def _serve_jsonl(self):
         stream = self.conn.makefile("rwb")
         try:
             while True:
@@ -877,14 +924,89 @@ class _Handler(object):
         except Exception:
             _state["last_error"] = traceback.format_exc().strip().splitlines()[-1]
         finally:
+            self._close(stream)
+
+    # -- HTTP (a client configured with only a URL) --------------------------
+    def _serve_http(self):
+        stream = self.conn.makefile("rwb")
+        try:
+            line = stream.readline(8192)
+            if not line:
+                return
+            parts = line.decode("latin-1").split()
+            if len(parts) < 2:
+                return
+            method, path = parts[0].upper(), parts[1]
+            headers = {}
+            while True:
+                raw = stream.readline(8192)
+                if not raw or raw in (b"\r\n", b"\n"):
+                    break
+                key, _, value = raw.decode("latin-1").partition(":")
+                headers[key.strip().lower()] = value.strip()
             try:
-                stream.close()
-            except Exception:
-                pass
+                length = int(headers.get("content-length") or 0)
+            except ValueError:
+                length = 0
+            body = stream.read(length) if length > 0 else b""
+
+            if method == "OPTIONS":
+                self._send(stream, 204, "text/plain", b"")
+                return
+            if method == "GET":
+                if path.startswith("/mcp"):
+                    self._send(stream, 405, "text/plain",
+                               b"MCP over HTTP uses POST on this path")
+                    return
+                self._send(stream, 200, "text/plain; charset=utf-8",
+                           _config_page().encode("utf-8"))
+                return
+            if method != "POST":
+                self._send(stream, 405, "text/plain", b"use POST")
+                return
+
             try:
-                self.conn.close()
+                request = json.loads(body.decode("utf-8") or "null")
             except Exception:
-                pass
+                self._send(stream, 200, "application/json",
+                           json.dumps({"jsonrpc": "2.0", "id": None,
+                                       "error": {"code": -32700,
+                                                 "message": "parse error"}}).encode("utf-8"))
+                return
+            response = handle_request(request)
+            _state["served"] += 1
+            payload = b"" if response is None else json.dumps(response).encode("utf-8")
+            self._send(stream, 200, "application/json", payload)
+        except Exception:
+            _state["last_error"] = traceback.format_exc().strip().splitlines()[-1]
+        finally:
+            self._close(stream)
+
+    @staticmethod
+    def _send(stream, status, ctype, payload):
+        reasons = {200: "OK", 204: "No Content", 405: "Method Not Allowed"}
+        head = (
+            "HTTP/1.1 %d %s\r\n"
+            "Content-Type: %s\r\n"
+            "Content-Length: %d\r\n"
+            "Access-Control-Allow-Origin: *\r\n"
+            "Access-Control-Allow-Headers: *\r\n"
+            "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n"
+            "Connection: close\r\n\r\n"
+            % (status, reasons.get(status, "OK"), ctype, len(payload))
+        )
+        stream.write(head.encode("latin-1") + payload)
+        stream.flush()
+
+    def _close(self, stream):
+        try:
+            stream.close()
+        except Exception:
+            pass
+        try:
+            self.conn.close()
+        except Exception:
+            pass
 
 
 def _serve(host, port):
@@ -981,6 +1103,21 @@ class MCP_OT_stop(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MCP_OT_copy_config(bpy.types.Operator):
+    bl_idname = "mcp.copy_config"
+    bl_label = "Copy agent config"
+    bl_description = "Copy the MCP config block for this app to the clipboard"
+
+    def execute(self, context):
+        try:
+            context.window_manager.clipboard = json.dumps(agent_config("http"), indent=2)
+        except Exception as exc:  # noqa: BLE001 - reported to the user
+            self.report({"ERROR"}, "could not copy: %s" % exc)
+            return {"CANCELLED"}
+        self.report({"INFO"}, "MCP config copied")
+        return {"FINISHED"}
+
+
 class MCP_PT_panel(bpy.types.Panel):
     bl_label = "MCP (agent control)"
     bl_space_type = 'VIEW_3D'
@@ -1001,10 +1138,16 @@ class MCP_PT_panel(bpy.types.Panel):
         row.scale_y = 1.5
         row.operator("mcp.start", text="Start", icon='PLAY')
         row.operator("mcp.stop", text="Stop", icon='PAUSE')
-        layout.label(text="Exposes scene, objects, operators and render", icon='INFO')
+        if running:
+            col = layout.box()
+            col.label(text="Point your agent at:", icon='URL')
+            col.label(text="http://%s:%s/mcp" % (_state["host"], _state["port"]))
+            col.operator("mcp.copy_config", text="Copy agent config", icon='COPYDOWN')
+            col.label(text="Or open that address in a browser", icon='INFO')
+        layout.label(text="Exposes scene, objects, operators, Sculta, assets", icon='INFO')
 
 
-_classes = (MCP_AP_preferences, MCP_OT_start, MCP_OT_stop, MCP_PT_panel)
+_classes = (MCP_AP_preferences, MCP_OT_start, MCP_OT_stop, MCP_OT_copy_config, MCP_PT_panel)
 
 
 def register():

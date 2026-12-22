@@ -565,3 +565,38 @@ reports MISMATCH.
 **Owner action:** one last uninstall is unavoidable, because the installed copy carries an old
 ephemeral key. Install run #63 after uninstalling; every update after that will install normally and
 keep settings.
+
+### 2026-12-22 22:30 WAT — one-finger orbit moved into the touch layer, panels into the menubar, MCP by URL (run #64)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades: host and
+target WITH_* stay identical.
+
+**Reported by the owner:** "the Prismas navigations you tried porting didn't work and I think it made the
+problem worse ... now the 2 fingers navigation is gone totally"; Sculta and Motion FX still unfindable;
+wanted MCP setup with no manual steps.
+
+**Navigation regression (my fault).** The 4951df4 change bound a Python modal operator (`touch.navigate`)
+to LEFTMOUSE PRESS. A modal operator on the press consumes every following event, so the second finger
+never reached Blender and the port's own two-finger pan/zoom and three-finger pan stopped working
+entirely. The port already classifies touches in `intern/ghost/intern/GHOST_SystemAndroid.cc`
+(one finger tap/drag/hold, two fingers pan-or-zoom decided once, three fingers pan). The orbit therefore
+belongs there, not in Python. `ci/patch-touch-orbit.py` makes the one-finger drag choose its button from
+how long the finger rested: an immediate drag presses the MIDDLE button, which the 3D view already binds
+to `view3d.rotate`, so Blender's own orbit runs; a finger that rested `TOUCH_LONG_PRESS_MS` first keeps
+the LEFT button and box-selects. Two and three finger paths never reach that code, so they are restored
+unchanged. `_enforce_navigation()` now only *removes* the old `touch.navigate`/`touch.orbit` bindings and
+binds nothing, and `TOUCH_OT_navigate` is no longer registered. `_touch_set_drag_mode` no longer creates
+a dead `touch.orbit` binding when rectangle select is off.
+
+**Discoverability.** The header button alone was clipped on a phone. The Add-ons menu is now also drawn
+in `VIEW3D_MT_editor_menus`, the menubar row next to View and Add, which is always drawn.
+
+**MCP with no manual steps.** The bridge now serves two transports on the same port, told apart by the
+first byte: newline-delimited JSON-RPC (the stdio bridge) and HTTP. `GET /` returns a page with the ready
+config block, `POST /mcp` answers JSON-RPC, so an agent can be configured with only
+`{"type":"http","url":"http://127.0.0.1:9876/mcp"}` and no script at all. Added `mcp.copy_config` and the
+panel now shows the URL. `blender_mcp_stdio.py` is bundled inside the add-on for stdio-only clients.
+
+**Verified:** 9/9 add-ons, 9 panels, 29 tools, menu installed in header and menubar, no `touch.*` binding
+left on LEFTMOUSE, HTTP GET / page served, HTTP initialize/tools-list/tools-call created `ViaHttp` in the
+scene, and raw JSON-RPC still initialises with 29 tools.

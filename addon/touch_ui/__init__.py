@@ -323,8 +323,10 @@ def _touch_set_drag_mode(rect_select):
                 item.properties.mode = 'ADD'
             except Exception:
                 pass
-        else:
-            km.keymap_items.new("touch.orbit", 'LEFTMOUSE', 'CLICK_DRAG')
+        # Otherwise nothing is bound on purpose: a one-finger drag orbits from the
+        # Android touch layer, which presses the middle button for a drag that
+        # starts straight away. Binding touch.orbit here used to shadow that with a
+        # Python modal that is no longer registered.
     except Exception:
         pass
 
@@ -574,6 +576,16 @@ def _draw_addons_button(self, context):
     self.layout.menu("TOUCH_MT_addons", text="Add-ons", icon='TOOL_SETTINGS')
 
 
+def _draw_addons_menubar(self, context):
+    """Draw Add-ons in the viewport menubar row, next to View and Add.
+
+    The header button alone was not enough: on a phone the header is narrow and
+    the button was being clipped, so the panels stayed unreachable. The menubar
+    row is always drawn and always wide enough.
+    """
+    self.layout.menu("TOUCH_MT_addons", text="Add-ons")
+
+
 _addons_menu_installed = False
 
 
@@ -587,11 +599,17 @@ def _install_addons_menu():
     header = getattr(bpy.types, "VIEW3D_HT_header", None)
     if header is None or _addons_menu_installed:
         return
-    try:
-        header.append(_draw_addons_button)
-        _addons_menu_installed = True
-    except Exception:
-        pass
+    installed = False
+    for owner, fn in ((header, _draw_addons_button),
+                      (getattr(bpy.types, "VIEW3D_MT_editor_menus", None), _draw_addons_menubar)):
+        if owner is None:
+            continue
+        try:
+            owner.append(fn)
+            installed = True
+        except Exception:
+            pass
+    _addons_menu_installed = installed
 
 
 def _remove_addons_menu():
@@ -599,10 +617,14 @@ def _remove_addons_menu():
     header = getattr(bpy.types, "VIEW3D_HT_header", None)
     if header is None:
         return
-    try:
-        header.remove(_draw_addons_button)
-    except Exception:
-        pass
+    for owner, fn in ((header, _draw_addons_button),
+                      (getattr(bpy.types, "VIEW3D_MT_editor_menus", None), _draw_addons_menubar)):
+        if owner is None:
+            continue
+        try:
+            owner.remove(fn)
+        except Exception:
+            pass
     _addons_menu_installed = False
 
 
@@ -685,28 +707,27 @@ class TOUCH_AP_preferences(bpy.types.AddonPreferences):
 # navigating, and only a tap picks something.
 
 def _enforce_navigation():
-    """Let one operator own the left press in the viewport.
+    """Hand the viewport's navigation back to the port's own touch layer.
 
-    Every competing left-button binding is removed first. Blender ships several
-    (select on click, box select on drag, and the port's own touch.orbit), and if any
-    survives it wins the press and the gesture model never applies: that is why a
-    drag selected instead of rotating.
+    One-finger orbit lives in GHOST_SystemAndroid.cc now, decided there from the
+    finger count, so this add-on must not bind the left press at all. Binding it
+    here (the earlier touch.navigate modal) meant the first finger was swallowed
+    by a Python operator and the two and three finger gestures never reached
+    Blender, which is what removed two-finger pan and pinch.
+
+    What is left to do is undo the bindings earlier versions installed, so an
+    upgraded install does not keep a stale operator on the press.
     """
     try:
         km = bpy.context.window_manager.keyconfigs.active.keymaps.get("3D View")
         if km is None:
             return
-        plain = lambda i: not (i.any or i.ctrl or i.shift or i.alt or i.oskey)
         for item in list(km.keymap_items):
-            if item.type != 'LEFTMOUSE' or not plain(item):
-                continue
-            if item.idname in {"view3d.select", "view3d.select_box",
-                               "view3d.rotate", "touch.orbit", "touch.navigate"}:
+            if item.idname in {"touch.navigate", "touch.orbit"}:
                 try:
                     km.keymap_items.remove(item)
                 except Exception:
                     pass
-        km.keymap_items.new("touch.navigate", 'LEFTMOUSE', 'PRESS')
     except Exception:
         pass
 
@@ -742,7 +763,6 @@ classes = (
     TOUCH_OT_multi_select,
     TOUCH_OT_viewport_only,
     TOUCH_OT_face_push,
-    TOUCH_OT_navigate,
     TOUCH_MT_addons,
     TOUCH_PT_panel,
     TOUCH_AP_preferences,

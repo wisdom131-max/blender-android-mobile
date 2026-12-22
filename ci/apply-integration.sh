@@ -700,6 +700,10 @@ PYEOF
 # patchers does not matter.
 python3 "$HERE/patch-draw-debug.py" "$SRC"
 
+# One-finger orbit lives in the Android touch layer, so it is decided from the
+# finger count and never competes with the two and three finger gestures.
+python3 "$HERE/patch-touch-orbit.py" "$SRC"
+
 # Prisma3D navigation, scroll gesture and the render wake service. Runs last so the
 # add-on it edits already carries the earlier patches.
 python3 "$HERE/patch-navigation.py" "$SRC"

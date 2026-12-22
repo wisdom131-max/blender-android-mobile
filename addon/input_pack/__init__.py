@@ -145,10 +145,10 @@ class KEYS_OT_set_value(bpy.types.Operator):
 
 
 class KEYS_PT_panel(bpy.types.Panel):
-    bl_label = "Keys"
+    bl_label = "Big Keys"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "Keys"
+    bl_category = "Big Keys"
 
     def draw(self, context):
         scene = context.scene

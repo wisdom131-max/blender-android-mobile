@@ -693,6 +693,12 @@ def _apply_prisma_navigation():
 print("  nav: " + (", ".join(changed) if changed else "already patched"))
 PYEOF
 
+# Guard the draw-debug storage buffer. Startup called DebugDraw::reset() from
+# GPU_context_create() before the buffer existed and dereferenced null, which is the
+# SIGSEGV in the phone's bug report. Must run before the build, order among the other
+# patchers does not matter.
+python3 "$HERE/patch-draw-debug.py" "$SRC"
+
 # Prisma3D navigation, scroll gesture and the render wake service. Runs last so the
 # add-on it edits already carries the earlier patches.
 python3 "$HERE/patch-navigation.py" "$SRC"

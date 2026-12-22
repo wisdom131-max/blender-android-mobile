@@ -319,3 +319,66 @@ linearly with distance.
 
 **Next:** the per-pixel vs per-normalised unit is inferred, not proven, so the constants are
 exposed for on-device tuning. `deps` job and `build-full.yml` untouched.
+
+### 2026-12-22 17:45 WAT — startup crash, Prisma gestures, add-on discoverability (run #59)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified. No downgrades: host and
+target WITH_* unchanged. Fork patched only from `ci/apply-integration.sh`.
+
+**1. Startup SIGSEGV fixed (`ci/patch-draw-debug.py`, new).** From the phone's own bug report
+(`bugreport-KL4-...-2026-12-22-17-18-39.zip`), the crash is a null dereference:
+
+```
+#00 GPU_storagebuf_update(StorageBuf*, void const*)+0    fault addr 0x0
+#01 draw::DebugDraw::reset()+336
+#02 GPU_context_create(GHOST_IWindow*, GHOST_IContext*)+500
+#04 wm_window_ghostwindows_ensure   #06 wm_homefile_read_ex   #07 WM_init
+```
+
+`DebugDraw::reset()` runs again from `GPU_context_create()`, before the GPU backend has
+allocated the storage buffer. `StorageBuffer::push_update()` forwards the null `gpu::StorageBuf`
+to `GPU_storagebuf_update()`, which writes through it. `reset()` now skips the upload when there
+is no buffer yet; the CPU-side reset still runs. The same tombstone also appears on 12-19, so
+this is long-standing, not new.
+
+**2. Prisma gestures, correctly (`addon/touch_ui`).** One operator, `touch.navigate`, bound to
+`LEFTMOUSE PRESS`, now owns the press and decides once from how long the finger stayed down:
+
+- quick drag = rotate, using the recovered Prisma multipliers (0.2 rad / 100 px)
+- press, hold 0.25 s, then drag = rectangle select (`view3d.select_box`)
+- press and hold 6 s without moving = the context menu
+- tap = select what is under the finger
+
+Previously drag selected and nothing rotated because Blender's `view3d.select` /
+`view3d.select_box` / `touch.orbit` bindings all competed for the same press. All are removed
+first, leaving exactly one LEFTMOUSE binding.
+
+**3. Add-ons are findable (`addon/touch_ui`).** The sidebar is not reachable on a phone, so the
+viewport header now carries an **Add-ons** menu that opens each panel in place via
+`wm.call_panel`. Panels that failed to load are skipped rather than offered. Names are now plain:
+"Sculta 3D Parts (engine)", "Motion FX (After Effects)", "Big Keys", "Performance",
+"Terrain Erosion", "Import & Share", "Mocap (video tracking)".
+
+**4. "Could not read asset listing 'Online Essentials'" (`ci/blender_android_boot.py`).** Remote
+asset libraries are hard-disabled on Android (no `_multiprocessing`, `remote_libraries_supported()`
+is false) but the UI still advertises the library, so every visit tried to read a listing that was
+never downloaded. Two changes: certificates are now installed at import time instead of on the
+1.5 s timer, so a listing request made during startup can succeed; and `use_online_essentials` is
+turned off where the preference exists, so the unusable entry is not offered.
+
+**Files:** `addon/touch_ui/__init__.py`, `addon/{ae_pack,sculta_bridge,input_pack,perf_governor,
+terrain_erosion}/__init__.py`, `ci/blender_android_boot.py`, `ci/patch-draw-debug.py` (new),
+`ci/apply-integration.sh`, `AGENTS.md`.
+
+**Verified in real Blender 5.0.1:** all eight add-ons register; every panel in the Add-ons menu
+resolves; gesture decision logic gives orbit / orbit / select / tap as intended; the draw-debug
+patch applies idempotently with balanced braces; the CA bundle builds 113 roots and a live HTTPS
+request returns 200 through the installed default context.
+
+**Not verified:** the modal touch path and `wm.call_panel` need a real window, so they are
+untested headless. The 6 s long-press menu and rectangle select need on-device confirmation.
+
+**Next on roadmap:** confirm run #59 green and install it; verify on device that drag rotates,
+hold-then-drag selects, 6 s opens the menu, and the Add-ons menu opens each panel; get the log for
+any remaining crash; retune the Prisma multipliers if the inferred units feel wrong; decide whether
+remote asset libraries should be made to work on Android or stay hidden.

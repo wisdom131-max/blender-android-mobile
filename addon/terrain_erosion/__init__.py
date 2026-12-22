@@ -216,7 +216,7 @@ class TERRAIN_OT_preset(bpy.types.Operator):
 
 
 class TERRAIN_PT_panel(bpy.types.Panel):
-    bl_label = "Terrain"
+    bl_label = "Terrain Erosion"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Terrain"

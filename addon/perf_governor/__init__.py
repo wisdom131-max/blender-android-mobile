@@ -162,7 +162,7 @@ class PERF_PT_panel(bpy.types.Panel):
     bl_label = "Performance"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Perf"
+    bl_category = "Performance"
 
     def draw(self, context):
         scene = context.scene

@@ -158,7 +158,7 @@ class SCULTA_PG_settings(PropertyGroup):
 
 
 class SCULTA_PT_panel(Panel):
-    bl_label = "Sculta"
+    bl_label = "Sculta 3D Parts"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Sculta"

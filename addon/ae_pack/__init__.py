@@ -256,10 +256,10 @@ class MOTION_OT_queue_render(bpy.types.Operator):
 
 
 class MOTION_PT_panel(bpy.types.Panel):
-    bl_label = "Motion"
+    bl_label = "Motion FX (After Effects)"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Motion"
+    bl_category = "Motion FX"
 
     def draw(self, context):
         layout = self.layout

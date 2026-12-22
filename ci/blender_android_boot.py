@@ -149,8 +149,14 @@ def _ca_bundle():
     return None
 
 
-def _wire_network():
-    """Point Python and OpenSSL at the certificates and let Blender go online."""
+def _install_ca():
+    """Point Python and OpenSSL at the certificates. Safe to call at import time.
+
+    Kept separate from the preferences half of `_wire_network` because the asset
+    browser can start a listing download before the first timer fires. Anything that
+    runs on a timer is too late for that request, and it is the request that reports
+    "Could not read asset listing".
+    """
     import os
     import ssl
 
@@ -174,11 +180,39 @@ def _wire_network():
     else:
         os.environ.setdefault("SSL_CERT_DIR", "/apex/com.android.conscrypt/cacerts")
         _log("ca bundle: none found, network stays limited")
+    return bundle
 
+
+def _quiet_online_essentials():
+    """Stop the Asset Browser advertising a library this platform cannot download.
+
+    Remote asset libraries are switched off on Android (no `_multiprocessing`, and
+    `remote_libraries_supported()` is false), but the online entry stays in the UI.
+    Every visit then tries to read a listing that was never downloaded and reports
+    "Could not read asset listing 'Online Essentials'". Hiding the entry is honest:
+    the feature is not available here, so it should not be offered.
+    """
+    try:
+        libraries = getattr(bpy.context.preferences, "asset_libraries", None)
+        if libraries is None:
+            return False
+        if getattr(libraries, "use_online_essentials", False):
+            libraries.use_online_essentials = False
+            return True
+    except Exception as exc:
+        _log("online essentials: could not disable: %r" % (exc,))
+    return False
+
+
+def _wire_network():
+    """The preference half of going online, plus hiding what cannot work here."""
+    bundle = _install_ca()
     try:
         bpy.context.preferences.system.use_online_access = True
     except Exception:
         pass
+    if _quiet_online_essentials():
+        _log("online essentials: hidden (remote asset libraries are unsupported here)")
     return bundle
 
 
@@ -242,6 +276,13 @@ def _restore_tick():
 
 
 def register():
+    # Certificates first, before anything can make a request. The asset browser
+    # starts its listing download during startup, well before the 1.5 s timer.
+    try:
+        _install_ca()
+    except Exception:
+        _log("ca bundle: early install failed: "
+             + traceback.format_exc().strip().splitlines()[-1])
     bpy.app.timers.register(_enable_all, first_interval=1.5)
     bpy.app.timers.register(_restore_tick, first_interval=3.0)
     bpy.app.timers.register(_autosave_tick, first_interval=AUTOSAVE_SECONDS, persistent=True)

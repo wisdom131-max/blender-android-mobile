@@ -21,6 +21,8 @@ bl_info = {
     "category": "Interface",
 }
 
+import time
+
 import bpy
 from bpy.props import BoolProperty, FloatProperty
 
@@ -418,41 +420,82 @@ def _prisma_pan_delta(rotation, distance, dx, dy, per_px):
     return (right * dx + up * dy) * scale
 
 
-class TOUCH_OT_orbit(bpy.types.Operator):
-    """One finger orbits, two fingers pan, exactly as Prisma3D does it.
+class TOUCH_OT_navigate(bpy.types.Operator):
+    """Prisma3D's gesture model: drag rotates, hold-then-drag selects a rectangle.
 
-    Blender's own view3d.rotate applies its own speed curve, so the view never felt
-    like Prisma no matter how the gesture was bound. This drives region_3d directly
-    with Prisma's multipliers instead.
+    Prisma does not use Blender's split between "drag selects" and "middle-drag
+    orbits". It decides from one gesture:
+
+      * a quick drag rotates the view, the way dragging the x/y/z rings does
+      * press, wait, then drag draws a selection rectangle
+      * press and hold without moving opens the context menu
+      * a tap selects whatever is under the finger
+
+    One operator owns the press so the decision is made once, from how long the
+    finger stayed down before it moved. Blender's own view3d.rotate is not used:
+    it applies its own speed curve, which is why the view never felt like Prisma.
     """
-    bl_idname = "touch.orbit"
-    bl_label = "Orbit"
+    bl_idname = "touch.navigate"
+    bl_label = "Navigate"
     bl_options = {'REGISTER', 'UNDO'}
+
+    # How far a finger must travel before it counts as a drag, in pixels.
+    DRAG_PX = 6
+    # Hold this long before dragging and the drag becomes a rectangle select.
+    HOLD_SELECT_S = 0.25
+    # Hold this long without moving and the context menu opens.
+    HOLD_MENU_S = 6.0
 
     @classmethod
     def poll(cls, context):
-        return context.area is not None and context.area.type == 'VIEW_3D'
+        return (context.area is not None and context.area.type == 'VIEW_3D'
+                and context.region is not None and context.region.type == 'WINDOW')
 
     def invoke(self, context, event):
-        if context.area.type != 'VIEW_3D':
-            return {'CANCELLED'}
-        region = context.region
-        if region is None or region.type != 'WINDOW':
-            return {'CANCELLED'}
         self._r3d = context.region_data
         if self._r3d is None:
             return {'CANCELLED'}
-        self._last = (event.mouse_x, event.mouse_y)
-        # Prisma pans with the second finger; a middle button or Shift stands in for it.
+        self._start = (event.mouse_x, event.mouse_y)
+        self._last = self._start
+        self._press = time.monotonic()
+        self._mode = None
         self._pan = bool(event.shift) or event.type == 'MIDDLEMOUSE'
+        self._timer = context.window_manager.event_timer_add(0.1, window=context.window)
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
+    def _stop_timer(self, context):
+        if self._timer is not None:
+            context.window_manager.event_timer_remove(self._timer)
+            self._timer = None
+
     def modal(self, context, event):
+        if event.type == 'TIMER':
+            held = time.monotonic() - self._press
+            if self._mode is None and held >= self.HOLD_MENU_S:
+                self._stop_timer(context)
+                self._open_menu(context)
+                return {'FINISHED'}
+            return {'RUNNING_MODAL'}
+
         if event.type in {'MOUSE_MOVE', 'INBETWEEN_MOUSEMOVE'}:
             dx = event.mouse_x - self._last[0]
             dy = event.mouse_y - self._last[1]
             self._last = (event.mouse_x, event.mouse_y)
+
+            if self._mode is None:
+                travel = abs(event.mouse_x - self._start[0]) + abs(event.mouse_y - self._start[1])
+                if travel <= self.DRAG_PX:
+                    return {'RUNNING_MODAL'}
+                held = time.monotonic() - self._press
+                if held >= self.HOLD_SELECT_S:
+                    # Held first, so this drag is a rectangle select, not a rotate.
+                    self._stop_timer(context)
+                    self._mode = 'select'
+                    bpy.ops.view3d.select_box('INVOKE_DEFAULT')
+                    return {'CANCELLED'}
+                self._mode = 'orbit'
+
             if dx or dy:
                 if self._pan:
                     self._r3d.view_location += _prisma_pan_delta(
@@ -464,11 +507,102 @@ class TOUCH_OT_orbit(bpy.types.Operator):
                         PRISMA_ROTATE_RAD_PER_100PX / 100.0)
                 context.area.tag_redraw()
             return {'RUNNING_MODAL'}
+
         if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            self._stop_timer(context)
+            if self._mode is None:
+                # A tap that never became a drag: select what is under the finger.
+                try:
+                    bpy.ops.view3d.select('INVOKE_DEFAULT')
+                except Exception:
+                    pass
             return {'FINISHED'}
+
         if event.type in {'ESC', 'RIGHTMOUSE'}:
+            self._stop_timer(context)
             return {'CANCELLED'}
+
         return {'RUNNING_MODAL'}
+
+    def _open_menu(self, context):
+        """The menu a long press used to open, now only after the long hold."""
+        for name in ("VIEW3D_MT_object_context_menu", "VIEW3D_MT_context_menu"):
+            try:
+                bpy.ops.wm.call_menu(name=name)
+                return
+            except Exception:
+                continue
+
+
+# --------------------------------------------------------------------------- add-ons menu
+
+# Every bundled add-on, by the panel class that draws it. The sidebar they live in is
+# not reachable on a phone (N opens a different panel), so the header menu is the only
+# reliable way in. Labels say what the thing does, not what it was called.
+ADDON_PANELS = (
+    ("SCULTA_PT_panel", "Sculta 3D Parts (engine)", 'MESH_ICOSPHERE'),
+    ("MOTION_PT_panel", "Motion FX (After Effects)", 'SHADERFX'),
+    ("IMPORT_PT_panel", "Import & Share", 'IMPORT'),
+    ("MOCAP_PT_panel", "Mocap (video tracking)", 'CAMERA_DATA'),
+    ("TERRAIN_PT_panel", "Terrain Erosion", 'RNDCURVE'),
+    ("KEYS_PT_panel", "Big Keys (numbers)", 'EVENT_A'),
+    ("PERF_PT_panel", "Performance", 'SETTINGS'),
+    ("TOUCH_PT_panel", "Touch & Navigation", 'HAND'),
+)
+
+
+class TOUCH_MT_addons(bpy.types.Menu):
+    """Open any bundled add-on's panel without hunting for the sidebar."""
+    bl_idname = "TOUCH_MT_addons"
+    bl_label = "Add-ons"
+
+    def draw(self, context):
+        layout = self.layout
+        any_shown = False
+        for panel, label, icon in ADDON_PANELS:
+            if not hasattr(bpy.types, panel):
+                # The add-on did not load; listing it would raise on click.
+                continue
+            any_shown = True
+            layout.operator("wm.call_panel", text=label, icon=icon).name = panel
+        if not any_shown:
+            layout.label(text="No add-ons loaded", icon='ERROR')
+
+
+def _draw_addons_button(self, context):
+    self.layout.menu("TOUCH_MT_addons", text="Add-ons", icon='TOOL_SETTINGS')
+
+
+_addons_menu_installed = False
+
+
+def _install_addons_menu():
+    """Append the button to the viewport header.
+
+    `Header.draw` is a plain function, not a list, until something is appended to it,
+    so a membership test raises. Track the install ourselves instead.
+    """
+    global _addons_menu_installed
+    header = getattr(bpy.types, "VIEW3D_HT_header", None)
+    if header is None or _addons_menu_installed:
+        return
+    try:
+        header.append(_draw_addons_button)
+        _addons_menu_installed = True
+    except Exception:
+        pass
+
+
+def _remove_addons_menu():
+    global _addons_menu_installed
+    header = getattr(bpy.types, "VIEW3D_HT_header", None)
+    if header is None:
+        return
+    try:
+        header.remove(_draw_addons_button)
+    except Exception:
+        pass
+    _addons_menu_installed = False
 
 
 # --------------------------------------------------------------------------- panel
@@ -550,6 +684,13 @@ class TOUCH_AP_preferences(bpy.types.AddonPreferences):
 # navigating, and only a tap picks something.
 
 def _enforce_navigation():
+    """Let one operator own the left press in the viewport.
+
+    Every competing left-button binding is removed first. Blender ships several
+    (select on click, box select on drag, and the port's own touch.orbit), and if any
+    survives it wins the press and the gesture model never applies: that is why a
+    drag selected instead of rotating.
+    """
     try:
         km = bpy.context.window_manager.keyconfigs.active.keymaps.get("3D View")
         if km is None:
@@ -558,15 +699,13 @@ def _enforce_navigation():
         for item in list(km.keymap_items):
             if item.type != 'LEFTMOUSE' or not plain(item):
                 continue
-            if item.idname in {"view3d.select", "view3d.select_box"} and item.value != 'CLICK':
+            if item.idname in {"view3d.select", "view3d.select_box",
+                               "view3d.rotate", "touch.orbit", "touch.navigate"}:
                 try:
-                    item.value = 'CLICK'
+                    km.keymap_items.remove(item)
                 except Exception:
                     pass
-            elif item.value == 'CLICK_DRAG' and item.idname != "touch.orbit":
-                km.keymap_items.remove(item)
-        if not any(i.idname == "touch.orbit" for i in km.keymap_items):
-            km.keymap_items.new("touch.orbit", 'LEFTMOUSE', 'CLICK_DRAG')
+        km.keymap_items.new("touch.navigate", 'LEFTMOUSE', 'PRESS')
     except Exception:
         pass
 
@@ -602,7 +741,8 @@ classes = (
     TOUCH_OT_multi_select,
     TOUCH_OT_viewport_only,
     TOUCH_OT_face_push,
-    TOUCH_OT_orbit,
+    TOUCH_OT_navigate,
+    TOUCH_MT_addons,
     TOUCH_PT_panel,
     TOUCH_AP_preferences,
 )
@@ -613,6 +753,7 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Scene.touch_ui = bpy.props.PointerProperty(type=TOUCH_PG_settings)
     _install_chevrons()
+    _install_addons_menu()
     try:
         bpy.app.timers.register(_startup_tick, first_interval=3.0)
     except Exception:
@@ -625,6 +766,7 @@ def unregister():
     except Exception:
         pass
     _remove_chevrons()
+    _remove_addons_menu()
     if hasattr(bpy.types.Scene, "touch_ui"):
         del bpy.types.Scene.touch_ui
     for cls in reversed(classes):

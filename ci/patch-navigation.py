@@ -27,6 +27,19 @@ HEADER = SRC / "intern/ghost/intern/GHOST_SystemAndroid.hh"
 ADDON = SRC / "scripts/addons/touch_ui/__init__.py"
 
 
+# The hold-to-grab and one-finger-orbit design below is disabled. It conflicts with
+# the navigation the owner actually asked for, and it was a blocker rather than a
+# feature: it replaced the long press with "hold then drag grabs the selection" and
+# re-injected a Python touch.orbit operator bound to the left press. A Python modal
+# on the press consumes the event stream, so the second finger never reached Blender
+# and two-finger pan/pinch and three-finger pan all stopped working. Navigation is
+# now decided in the touch layer instead (see patch-touch-orbit.py and
+# patch-trackpad-events.py): quick drag orbits, rest-then-drag box-selects, a
+# 4.5s hold opens the menu. Keep the useful parts of this file: the three-finger
+# scroll step, the key helper, the wheel notches and the double-tap frame.
+LEGACY_HOLD_NAV = False
+
+
 def _addon_ships_complete() -> bool:
     """The shipped add-on is now complete, so the string patches below are skipped.
 
@@ -293,7 +306,7 @@ def patch_ghost():
   touch_pending_ = false;
   touch_hold_ready_ = true;
 }"""
-    if old_long in text:
+    if LEGACY_HOLD_NAV and old_long in text:
         text = text.replace(old_long, new_long, 1)
         changed.append("hold to grab")
 
@@ -327,7 +340,7 @@ def patch_ghost():
         return 1;
       }
       /* Moving past the slop means a drag, which is always the left button. */"""
-    if old_move in text and "A hold that travels grabs" not in text:
+    if LEGACY_HOLD_NAV and old_move in text and "A hold that travels grabs" not in text:
         text = text.replace(old_move, new_move, 1)
         changed.append("grab on move")
 
@@ -361,7 +374,7 @@ def patch_ghost():
       }
       /* Released before the long-press elapsed: a plain tap, press and release. */
       if (touch_pending_) {"""
-    if old_up in text and "A hold that never moved is the context menu." not in text:
+    if LEGACY_HOLD_NAV and old_up in text and "A hold that never moved is the context menu." not in text:
         text = text.replace(old_up, new_up, 1)
         changed.append("menu on release")
 
@@ -784,7 +797,7 @@ if __name__ == "__main__":
     patch_header()
     patch_ghost()
     patch_addon()
-    patch_drag_orbit()
+    # patch_drag_orbit() disabled: the Python orbit hijack is the blocker.
     patch_service()
     patch_manifest()
     patch_package_script()

@@ -704,6 +704,10 @@ python3 "$HERE/patch-draw-debug.py" "$SRC"
 # finger count and never competes with the two and three finger gestures.
 python3 "$HERE/patch-touch-orbit.py" "$SRC"
 
+# Two-finger pan and pinch were delivered as MOUSEPAN/MOUSEZOOM, which are not
+# bindable keymap events, so they matched no operator and did nothing.
+python3 "$HERE/patch-trackpad-events.py" "$SRC"
+
 # Prisma3D navigation, scroll gesture and the render wake service. Runs last so the
 # add-on it edits already carries the earlier patches.
 python3 "$HERE/patch-navigation.py" "$SRC"

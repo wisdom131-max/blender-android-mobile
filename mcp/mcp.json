@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "blender-android": {
+      "command": "uvx",
+      "args": ["--from", "blender-android-mcp", "blender-android-mcp", "serve"]
+    }
+  }
+}

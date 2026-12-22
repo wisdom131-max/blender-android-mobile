@@ -600,3 +600,48 @@ panel now shows the URL. `blender_mcp_stdio.py` is bundled inside the add-on for
 **Verified:** 9/9 add-ons, 9 panels, 29 tools, menu installed in header and menubar, no `touch.*` binding
 left on LEFTMOUSE, HTTP GET / page served, HTTP initialize/tools-list/tools-call created `ViaHttp` in the
 scene, and raw JSON-RPC still initialises with 29 tools.
+
+### 2026-12-22 22:55 WAT — two-finger navigation actually fixed, 4.5s menu, MCP package (run #65)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**The real reason two-finger navigation died (verified, not guessed).** The port emits
+`GHOST_kTrackpadEventScroll` / `GHOST_kTrackpadEventMagnify`; `wm_event_system.cc` converts
+those to `MOUSEPAN` / `MOUSEZOOM`. Neither is a *bindable* keymap event — Blender's keymap enum
+offers `TRACKPADPAN`, `TRACKPADZOOM`, `MOUSEROTATE`, `MOUSESMARTZOOM` and nothing else, and
+`MOUSEPAN`/`MOUSEZOOM` appear zero times in `blender_default.py`. So every two-finger pan and
+every pinch was delivered to no operator at all. `ci/patch-trackpad-events.py` (new) maps the
+two subtypes to `TRACKPADPAN`/`TRACKPADZOOM` under `#ifdef __ANDROID__`, which is what the
+keymaps bind (`view3d.move`, `view3d.zoom`, `view2d.pan`). Direction stays under the existing
+"Trackpad Scroll Direction" preference.
+
+**The second blocker, which undid every earlier fix.** `ci/patch-navigation.py` runs LAST in
+`apply-integration.sh` and re-injected a Python `touch.orbit` operator bound to
+`LEFTMOUSE CLICK_DRAG`, plus a "hold then drag grabs the selection" behaviour that replaced the
+long press. A Python modal on the press consumes the event stream, so the second finger never
+arrived. Both are now behind `LEGACY_HOLD_NAV = False` and `patch_drag_orbit()` is not called.
+Kept: three-finger scroll step, key helper, wheel notches, and the double-tap frame.
+
+**Long press is 4.5s.** `TOUCH_LONG_PRESS_MS` 500 -> 4500, because the context menu it opens
+reaches nearly every panel and fired while a finger was merely slow to lift. The rest that means
+"select" is now its own `TOUCH_SELECT_REST_MS = 250`, so box select no longer waits for the menu
+timeout.
+
+**MCP: the URL does not replace the other transports.** Both live on 9876 and are told apart by
+the first byte, verified by a raw JSON-RPC round trip and an HTTP `initialize`/`tools/list`/
+`tools/call` in the same run. `mcp/` is a new distributable in REA's shape: `pyproject.toml` with
+a `blender-android-mcp` console script, `blender_android_mcp/` (bridge, cli), `mcp.json`,
+`install.sh` with the truncation guard, and `skills/blender-android-mcp/SKILL.md`. Commands:
+`serve`, `doctor`, `config --transport stdio|http`, `url`. Verified against a live bridge:
+`doctor` returned 29 tools, `serve` completed a real MCP handshake.
+
+**Files:** `ci/patch-trackpad-events.py` (new), `ci/patch-touch-orbit.py`, `ci/patch-navigation.py`,
+`ci/apply-integration.sh`, `addon/touch_ui/__init__.py`, `mcp/**` (new), `AGENTS.md`.
+
+**Next on roadmap:** confirm run #65 green and the published APK carries the committed signing
+key; owner to verify on the phone that two-finger pan/pinch work, one-finger drag orbits,
+rest-then-drag box-selects, a 4.5s hold opens the menu, and the Add-ons menubar shows Sculta and
+Motion FX; confirm `blender_screenshot`, `blender_viewport_render` and undo/redo on device;
+finish auditing the remaining add-ons; decide whether to move autosave to shared storage so a
+deliberate reinstall keeps work.

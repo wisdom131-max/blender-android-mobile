@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blender-android-mcp"
+version = "1.0.0"
+description = "MCP bridge for Blender on Android: drive the app from any agent"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "GPL-2.0-or-later" }
+keywords = ["blender", "android", "mcp", "model-context-protocol", "agents"]
+
+[project.scripts]
+blender-android-mcp = "blender_android_mcp.cli:main"
+
+[tool.setuptools]
+packages = ["blender_android_mcp"]

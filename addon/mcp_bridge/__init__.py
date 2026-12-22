@@ -18,6 +18,7 @@ result. Pure metadata requests answer immediately.
 import json
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -153,6 +154,35 @@ def _tool_defs():
              {"code": {"type": "string"}, "name": {"type": "string"},
               "unit": {"type": "string"}, "scene": {"type": "boolean"},
               "material": {"type": "string"}}, ["code"]),
+        tool("blender_docs",
+             "Full docstring and the exact offline manual page for a symbol.",
+             {"symbol": {"type": "string",
+                         "description": "bpy.types.X, bpy.ops.category.op or bpy.data.X"}},
+             ["symbol"]),
+        tool("blender_search_manual",
+             "Search Blender's bundled manual index offline; returns manual URLs.",
+             {"query": {"type": "string"},
+              "limit": {"type": "integer", "description": "Max hits, default 15"}}, ["query"]),
+        tool("asset_search",
+             "Search Poly Haven for free CC0 models, textures or HDRIs (no API key).",
+             {"query": {"type": "string"}, "limit": {"type": "integer"},
+              "kind": {"type": "string", "description": "models, textures or hdris"}}, []),
+        tool("asset_import",
+             "Download a Poly Haven asset as glTF and import it into the scene.",
+             {"asset_id": {"type": "string", "description": "The id from asset_search"},
+              "resolution": {"type": "string", "description": "1k, 2k or 4k; default 1k"}},
+             ["asset_id"]),
+        tool("blender_export",
+             "Export the scene or selection to glb, gltf, obj, stl or fbx.",
+             {"filepath": {"type": "string"},
+              "format": {"type": "string", "description": "glb, gltf, obj, stl or fbx"},
+              "selection_only": {"type": "boolean"}}, []),
+        tool("blender_undo",
+             "Undo the last operation(s), so a bad edit can be rolled back.",
+             {"steps": {"type": "integer"}}, []),
+        tool("blender_redo",
+             "Redo previously undone operation(s).",
+             {"steps": {"type": "integer"}}, []),
     ]
 
 
@@ -575,7 +605,176 @@ def _t_jump(space_type=None, frame=None):
     return {"changed": changed}
 
 
+# --------------------------------------------------------------------------- docs and assets
+
+def _manual_refs():
+    """The offline manual table Blender ships, so docs work with no network."""
+    try:
+        from _rna_manual_reference import url_manual_mapping, url_manual_prefix
+        return url_manual_prefix, url_manual_mapping
+    except Exception:
+        return None, ()
+
+
+def _resolve_symbol(symbol):
+    sym = str(symbol).strip()
+    parts = sym.split(".")
+    if sym.startswith("bpy.ops.") and len(parts) == 4:
+        return getattr(getattr(bpy.ops, parts[2]), parts[3])
+    if sym.startswith("bpy.types.") and len(parts) >= 3:
+        return getattr(bpy.types, parts[2])
+    if sym.startswith("bpy.data.") and len(parts) >= 3:
+        return getattr(bpy.data, parts[2])
+    raise ValueError("unknown symbol %r; use bpy.types.X, bpy.ops.a.b or bpy.data.X" % symbol)
+
+
+def _t_docs(symbol):
+    """Full docstring plus the exact manual page, resolved offline."""
+    obj = _resolve_symbol(symbol)
+    doc = (getattr(obj, "__doc__", "") or "").strip()
+    if not doc:
+        # A property carries no docstring; describe what it is instead of
+        # returning an empty string the agent cannot use.
+        doc = "property (%s) of %s" % (getattr(obj, "type", "unknown"),
+                                       ".".join(str(symbol).split(".")[:3]))
+    prefix, mapping = _manual_refs()
+    low = str(symbol).lower()
+    best, url = "", None
+    for key, page in mapping:
+        base = key.rstrip("*")
+        if base and (low.startswith(base) or base in low) and len(base) > len(best):
+            best, url = base, (prefix or "") + page
+    return {"symbol": symbol, "doc": doc[:6000], "manual_url": url}
+
+
+def _t_search_manual(query, limit=15):
+    prefix, mapping = _manual_refs()
+    q = str(query).lower()
+    hits = []
+    for key, page in mapping:
+        if q in key or q in page.lower():
+            hits.append({"rna": key.rstrip("*"), "url": (prefix or "") + page})
+            if len(hits) >= int(limit):
+                break
+    return {"query": query, "count": len(hits), "hits": hits}
+
+
+def _http_json(url, timeout=30):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "blender-mcp-bridge/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _http_download(url, dest, timeout=180):
+    import urllib.request
+    folder = os.path.dirname(dest)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "blender-mcp-bridge/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest, "wb") as fh:
+        shutil.copyfileobj(resp, fh)
+    return dest
+
+
+def _t_asset_search(query, limit=10, kind="models"):
+    """Search Poly Haven, which needs no API key. Sketchfab does, so it is not offered."""
+    data = _http_json("https://api.polyhaven.com/assets?t=%s" % kind)
+    q = str(query or "").lower().strip()
+    hits = []
+    for slug, meta in data.items():
+        hay = " ".join([slug, meta.get("name") or "",
+                        " ".join(meta.get("categories") or []),
+                        " ".join(meta.get("tags") or [])]).lower()
+        if q and q not in hay:
+            continue
+        hits.append({"id": slug, "name": meta.get("name") or slug,
+                     "categories": meta.get("categories") or [],
+                     "downloads": meta.get("download_count")})
+        if len(hits) >= int(limit):
+            break
+    return {"query": query, "count": len(hits), "assets": hits}
+
+
+def _t_asset_import(asset_id, resolution="1k"):
+    """Download a Poly Haven glTF and import it into the live scene."""
+    files = _http_json("https://api.polyhaven.com/files/%s" % asset_id)
+    node = files.get("gltf") or {}
+    if not node:
+        raise RuntimeError("asset %r has no glTF files" % asset_id)
+    res = resolution if resolution in node else sorted(node)[0]
+    entry = (node.get(res) or {}).get("gltf")
+    if not entry:
+        raise RuntimeError("no glTF entry for %s at %s" % (asset_id, res))
+    folder = os.path.join(tempfile.gettempdir(), "ph_" + re.sub(r"\W+", "_", str(asset_id)))
+    main_path = os.path.join(folder, entry["url"].rsplit("/", 1)[-1])
+    _http_download(entry["url"], main_path)
+    for rel, meta in (entry.get("include") or {}).items():
+        _http_download(meta["url"], os.path.join(folder, rel))
+    before = set(bpy.data.objects.keys())
+    bpy.ops.import_scene.gltf(filepath=main_path)
+    return {"asset": asset_id, "resolution": res, "file": main_path,
+            "imported": [n for n in bpy.data.objects.keys() if n not in before]}
+
+
+def _t_export(filepath=None, format="glb", selection_only=False):
+    fmt = str(format).lower()
+    if not filepath:
+        filepath = os.path.join(tempfile.gettempdir(),
+                                "scene_export." + ("gltf" if fmt == "glb" else fmt))
+    folder = os.path.dirname(filepath)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    ops = {
+        "glb": bpy.ops.export_scene.gltf,
+        "gltf": bpy.ops.export_scene.gltf,
+        "obj": bpy.ops.wm.obj_export,
+        "stl": bpy.ops.wm.stl_export,
+        "fbx": bpy.ops.export_scene.fbx,
+    }
+    op = ops.get(fmt)
+    if op is None:
+        raise ValueError("unsupported format %r; use glb, gltf, obj, stl or fbx" % format)
+    kwargs = {"filepath": filepath}
+    if fmt in ("glb", "gltf"):
+        kwargs["export_format"] = "GLB" if fmt == "glb" else "GLTF_SEPARATE"
+    if selection_only:
+        # The exporters disagree on this flag: glTF and FBX take `use_selection`,
+        # OBJ and STL take `export_selected_objects`. Ask the operator which one it
+        # actually has rather than passing a keyword it will reject.
+        try:
+            available = {prop.identifier for prop in op.get_rna_type().properties}
+        except Exception:
+            available = set()
+        for key in ("use_selection", "export_selected_objects", "selected_objects"):
+            if key in available:
+                kwargs[key] = True
+                break
+    op(**kwargs)
+    return {"filepath": filepath, "format": fmt,
+            "bytes": os.path.getsize(filepath) if os.path.exists(filepath) else 0}
+
+
+def _t_undo(steps=1):
+    for _ in range(max(1, int(steps))):
+        bpy.ops.ed.undo()
+    return {"undone": max(1, int(steps))}
+
+
+def _t_redo(steps=1):
+    for _ in range(max(1, int(steps))):
+        bpy.ops.ed.redo()
+    return {"redone": max(1, int(steps))}
+
+
 _DISPATCH = {
+    "blender_docs": _t_docs,
+    "blender_search_manual": _t_search_manual,
+    "asset_search": _t_asset_search,
+    "asset_import": _t_asset_import,
+    "blender_export": _t_export,
+    "blender_undo": _t_undo,
+    "blender_redo": _t_redo,
     "blender_summary": lambda **kw: _t_summary(),
     "blender_screenshot": _t_screenshot,
     "blender_viewport_render": _t_viewport_render,

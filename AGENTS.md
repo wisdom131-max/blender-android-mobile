@@ -491,3 +491,40 @@ valid-topic list instead of raising.
 
 **Next on roadmap:** phone verification of screenshots/viewport render; touch nav and chevron
 confirmation; retune Prisma multipliers if units feel wrong; verify run #60/#61 APKs.
+
+### 2026-12-22 19:05 WAT — close the last MCP gaps: docs, assets, export, undo (run #62)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified. No downgrades: host and
+target WITH_* stay identical. No sub-agents used.
+
+**What was added to addon/mcp_bridge (22 -> 29 tools), each verified in headless Blender 5.0.1:**
+
+1. `blender_docs` — full docstring for bpy.types / bpy.ops / bpy.data symbols plus the exact
+   manual page, resolved offline from the 4,427-entry `_rna_manual_reference` table Blender
+   already ships. Falls back to describing the property when it has no docstring of its own.
+2. `blender_search_manual` — searches that same offline manual index; returns manual URLs.
+3. `asset_search` — Poly Haven public API (no key, 522 models, verified HTTP 200).
+4. `asset_import` — downloads the Poly Haven glTF *and its include textures* into a temp folder,
+   then imports into the live scene. Verified: Barrel_01 at 1k landed in bpy.data.objects.
+5. `blender_export` — glb / gltf / obj / stl / fbx, optional selection-only.
+6. `blender_undo`, `blender_redo`.
+
+**Bugs found by testing, not by reading:**
+- `wm.obj_export` and `wm.stl_export` reject `use_selection`; they take
+  `export_selected_objects`. Export now introspects `op.get_rna_type().properties` and passes
+  whichever flag that operator actually declares, so all five formats work.
+- Poly Haven nests `include` inside `files['gltf'][res]['gltf']`, not beside it; textures must
+  be downloaded relative to the asset folder or the import has no materials.
+
+**Deliberately NOT implemented, with reasons:**
+- Sketchfab asset search: requires a per-user API key. Poly Haven covers the free CC0 case.
+- Generative tools (generate_3d / generate_image / rig_model): these are paid third-party
+  services in the community server; they need the user's own key and account.
+- Official `_for_cli` variants: they spawn a second Blender process. On a 3 GB phone that is an
+  OOM, and the bug report already shows ANRs. `blender_open` opens files in the running app.
+- `blender_undo`/`blender_redo` cannot be exercised headless: Blender disables undo at startup
+  in background mode ("Undo disabled at startup in background mode"). Logic is a direct call to
+  bpy.ops.ed.undo/redo; needs a device check.
+
+**Verified:** 9/9 add-ons, tools/list 29, 11/11 headless tool calls succeed, socket round trip
+returns 29 tools and asset_search works over the wire. Files: addon/mcp_bridge/__init__.py.

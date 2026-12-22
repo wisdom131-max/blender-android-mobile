@@ -645,3 +645,35 @@ rest-then-drag box-selects, a 4.5s hold opens the menu, and the Add-ons menubar 
 Motion FX; confirm `blender_screenshot`, `blender_viewport_render` and undo/redo on device;
 finish auditing the remaining add-ons; decide whether to move autosave to shared storage so a
 deliberate reinstall keeps work.
+
+### 2026-12-22 23:30 WAT — landscape only, no portrait (run #66)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**What was wrong.** The activity declared `android:screenOrientation="user"`, which follows the
+device's own rotation setting, so holding the phone upright turned the app portrait. Blender's
+editors do not survive that on a phone: every panel reflows into a column too narrow to use, which
+is what made rotation feel broken. Landscape itself was fine, and fine in both directions.
+
+**Fix.** `ci/patch-orientation.py` (new) sets `android:screenOrientation="sensorLandscape"`.
+`sensorLandscape`, not `landscape`: it follows the device between the two landscape orientations,
+so turning the phone 180 degrees is seamless, whereas `landscape` would pin one direction and leave
+the other upside down. Portrait can no longer happen. The manifest comment and the note in
+`BlenderActivity.java` were rewritten so neither still claims the old behaviour.
+
+**Checked, no change needed.** `configChanges` already carries
+`orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|navigation|uiMode`, so a turn
+resizes the surface under the activity instead of recreating it, and GHOST rebuilds the Vulkan
+swapchain from `APP_CMD_WINDOW_RESIZED`. Nothing at runtime calls `setRequestedOrientation`, so the
+manifest is the only thing that decides this. UI scale is a fixed preference (0.85), not recomputed
+per rotation, so both landscape orientations render at the same scale.
+
+**Files:** `ci/patch-orientation.py` (new), `ci/apply-integration.sh`, `AGENTS.md`.
+
+**Next on roadmap:** confirm run #66 green; owner to verify on the phone that the app stays
+landscape, turning it 180 degrees is seamless, and it never goes portrait; confirm two-finger
+pan/pinch, one-finger orbit, rest-then-drag box select and the 4.5s menu; confirm the Add-ons
+menubar shows Sculta and Motion FX; confirm `blender_screenshot`, `blender_viewport_render` and
+undo/redo on device; finish auditing the remaining add-ons; decide whether to move autosave to
+shared storage so a deliberate reinstall keeps work.

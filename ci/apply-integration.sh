@@ -708,6 +708,9 @@ python3 "$HERE/patch-touch-orbit.py" "$SRC"
 # bindable keymap events, so they matched no operator and did nothing.
 python3 "$HERE/patch-trackpad-events.py" "$SRC"
 
+# Landscape only: a portrait window reflows every panel into an unusable column.
+python3 "$HERE/patch-orientation.py" "$SRC"
+
 # Prisma3D navigation, scroll gesture and the render wake service. Runs last so the
 # add-on it edits already carries the earlier patches.
 python3 "$HERE/patch-navigation.py" "$SRC"

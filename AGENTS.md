@@ -417,3 +417,36 @@ per-primitive kwargs and re-verified across all six primitives.
 `ci/apply-integration.sh` (install), `ci/blender_android_boot.py` (enable at boot).
 
 **Next:** on-device check that the bridge autostarts and that an agent can connect on 9876.
+
+### 2026-12-22 18:40 WAT — stdio bridge so a standard MCP agent can drive the app
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified. No downgrades.
+
+**Researched how real Blender does it (Dec 2026).** Both the official and community servers use the
+same two-part architecture, and agents never speak TCP directly:
+
+```
+agent --stdio(JSON-RPC)--> MCP server process --TCP 127.0.0.1:9876--> add-on inside Blender
+```
+
+* **Official:** Blender Lab, `projects.blender.org/lab/blender_mcp`, v1.0.3 (11 Sep 2026), needs
+  Blender 5.1+, 26 tools, executes LLM-written Python "without any guards" (its own words, recommends
+  a VM). This is what Anthropic's Claude Blender connector uses.
+* **Community:** `ahujasid/mcp-for-blender`, renamed from `blender-mcp` on 16 Sep 2026, 36 tools,
+  socket 9876, installed via `uvx mcp-for-blender install-addon`.
+
+**Gap in our app:** `addon/mcp_bridge` was only the second half. There was no stdio server, so no
+standard MCP client could connect. Added `ci/blender_mcp_stdio.py`, a newline-delimited JSON-RPC
+stdio<->TCP bridge that passes messages through unmodified and answers in MCP terms when the add-on
+is not running instead of hanging.
+
+**Verified end to end:** bpy started the add-on server on 127.0.0.1:9876, the bridge ran as a child
+process exactly as an agent would spawn it, and over stdio: `initialize` returned serverInfo,
+`tools/list` returned 11 tools, `tools/call blender_add kind=torus` created `AgentTorus` (confirmed
+present in `bpy.data.objects`), `blender_execute` returned a value, bridge stderr clean.
+
+**Files:** `ci/blender_mcp_stdio.py` (new), `AGENTS.md`.
+
+**Next on roadmap:** confirm run #60's APK; on-device check of the 6 s menu and rectangle select;
+retune Prisma multipliers if the inferred units feel wrong; decide whether to expose the bridge
+inside the APK (Termux-style) rather than requiring the agent to run it.

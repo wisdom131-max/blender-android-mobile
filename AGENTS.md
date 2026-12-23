@@ -721,3 +721,57 @@ Sculta and Motion FX; confirm `blender_screenshot`, `blender_viewport_render` an
 device; investigate the unused `TOUCH_SCROLL_STEP_PX` warning (the three-finger scroll helper is
 declared but its use site did not apply); finish auditing the remaining add-ons; decide whether to
 move autosave to shared storage so a deliberate reinstall keeps work.
+
+### 2026-12-23 12:20 WAT — a way out of every editor: MENU in the status bar (run #68)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**Problem.** The owner was stuck in the Dope Sheet with no way back. Every recovery control
+lived inside the 3D viewport (the Add-ons menu is appended to `VIEW3D_HT_header` and
+`VIEW3D_MT_editor_menus`; "Fix layout" is inside `TOUCH_PT_panel`; the Touch panel is a
+viewport sidebar panel), so changing that area to another editor took all of them away at
+once. `BlenderActivity` has no `onBackPressed`, and its `onKeyPreIme` returns false for
+`KEYCODE_BACK`, so Android's back button exits the activity instead of navigating.
+
+**Why the status bar.** `scripts/startup/bl_ui/space_statusbar.py` in the fork already splits
+the status bar so KEYBOARD sits in an always-visible LEFT region, with the comment that it is
+"always on screen and within thumb reach whatever workspace is open". It is the only surface
+every editor draws, so the escape menu lives there.
+
+**What was added** (`addon/touch_ui/__init__.py`; no C++, no fork patch, no keymap binding):
+- `_draw_statusbar_menu` appended to `STATUSBAR_HT_header`, drawing a `MENU` button in the
+  LEFT region. Mirrors the fork's own fallback: with no LEFT region it draws where it is
+  called rather than vanishing.
+- `TOUCH_MT_escape`: Back to 3D View, Exit fullscreen, Open sidebar, This editor's menu,
+  Fix layout, Add-ons (the existing 9-panel menu), Switch editor.
+- `TOUCH_MT_editors` + `TOUCH_OT_set_editor` (`screen.space_type_set_or_cycle`).
+- `TOUCH_OT_exit_fullscreen` (`screen.screen_full_area`).
+- `TOUCH_OT_open_sidebar` (forces `show_region_ui`), so a closed sidebar can be reopened.
+- `TOUCH_OT_context_menu`: opens the editor's real right-click menu by name via
+  `wm.call_menu`, falling back to `screen.region_context_menu`, because that operator needs a
+  cursor position and the status bar has none.
+- `_area_override` hands window+screen+area to every operator, since `context.area` while
+  drawing the status bar is the status bar itself.
+
+**Verified headless** (bpy 5.0.1): all 9 add-ons register together; the status bar append
+installs and removes cleanly; all four operators resolve in RNA; `_pick_area` picks the
+largest non-STATUSBAR area and returns None for an empty list; `_context_menu_idname` maps
+VIEW_3D by object mode (OBJECT/EDIT_MESH/POSE) and the 2D editors, returning None for editors
+with no named menu so the fallback runs.
+
+**Blocker audit.** No build patch touches `space_statusbar.py` or the status bar. Both
+`patch_addon()` and `patch_drag_orbit()` in `ci/patch-navigation.py` are guarded by
+`_addon_ships_complete()`, true because `TOUCH_OT_region_toggle` is present, so neither
+re-injects into this add-on. `touch_ui` is in the boot script's ADDONS.
+
+**Icon correctness.** Editor icons are read from `bpy.types.Space.bl_rna.properties['type']`
+enum_items at draw time, so an icon can never be one Blender lacks. Caught and fixed a wrong
+hardcoded `IMAGE_DATA` (RNA says `IMAGE`), and dropped unverified `TOPBAR`/`UI` in favour of
+`MENU_PANEL`/`FILE_REFRESH`, already used by this add-on.
+
+**Next on roadmap:** owner to test MENU from the Dope Sheet on the phone; long press is still
+4.5s and no longer load-bearing (MENU replaces it); retune the Prisma multipliers if the feel
+is wrong; verify `blender_screenshot`/`blender_viewport_render` and `blender_undo`/`blender_redo`
+on device; finish auditing the remaining add-ons; decide whether to move autosave to shared
+storage so a reinstall keeps work.

@@ -749,6 +749,289 @@ def _startup_tick():
     return None
 
 
+# ------------------------------------------------------------------- escape menu
+#
+# Everything here exists because the app had no way out. The 3D viewport owns the
+# only recovery controls (the Add-ons menu, the Touch panel, "Fix layout"), so
+# switching that area to another editor - the Dope Sheet, a node tree - took every
+# one of them away at once, and the Android back button is passed to the IME rather
+# than navigating. The status bar is the one surface drawn in every editor, so the
+# menu that gets you out lives there. See _install_statusbar_menu.
+
+# Editors offered by the "Switch editor" submenu, in the order they are listed. The
+# label and the icon are read from RNA at draw time, so an icon can never be one
+# Blender does not have.
+_EDITOR_ORDER = ("VIEW_3D", "DOPESHEET_EDITOR", "GRAPH_EDITOR", "NLA_EDITOR",
+                 "IMAGE_EDITOR", "NODE_EDITOR", "SEQUENCE_EDITOR", "OUTLINER",
+                 "PROPERTIES", "TEXT_EDITOR", "CONSOLE")
+
+
+def _editor_items():
+    """(space type, label, icon) for each editor we offer."""
+    prop = bpy.types.Space.bl_rna.properties.get("type")
+    known = {}
+    if prop is not None:
+        for item in prop.enum_items:
+            known[item.identifier] = (item.name, item.icon)
+    items = []
+    for space_type in _EDITOR_ORDER:
+        label, icon = known.get(space_type, (space_type.replace("_", " ").title(), 'NONE'))
+        items.append((space_type, label, icon))
+    return items
+
+
+# The context menu each editor offers, by area type. A right-click cannot be
+# simulated on a phone, and screen.region_context_menu needs a cursor position,
+# which the status bar does not have, so the menu is named directly instead.
+_CONTEXT_MENUS = {
+    "DOPESHEET_EDITOR": "DOPESHEET_MT_context_menu",
+    "GRAPH_EDITOR": "GRAPH_MT_context_menu",
+    "NLA_EDITOR": "NLA_MT_context_menu",
+    "NODE_EDITOR": "NODE_MT_context_menu",
+    "OUTLINER": "OUTLINER_MT_context_menu",
+    "CONSOLE": "CONSOLE_MT_context_menu",
+    "TEXT_EDITOR": "TEXT_MT_context_menu",
+    "INFO": "INFO_MT_context_menu",
+    "SEQUENCE_EDITOR": "SEQUENCER_MT_context_menu",
+    "FILE_BROWSER": "FILEBROWSER_MT_context_menu",
+    "ASSET_BROWSER": "ASSETBROWSER_MT_context_menu",
+}
+
+# The 3D viewport picks its menu from the interaction mode.
+_VIEW3D_CONTEXT_MENUS = {
+    'EDIT_MESH': "VIEW3D_MT_edit_mesh_context_menu",
+    'EDIT_CURVE': "VIEW3D_MT_edit_curve_context_menu",
+    'EDIT_CURVES': "VIEW3D_MT_edit_curves_context_menu",
+    'EDIT_LATTICE': "VIEW3D_MT_edit_lattice_context_menu",
+    'POSE': "VIEW3D_MT_pose_context_menu",
+    'PAINT_WEIGHT': "VIEW3D_PT_paint_weight_context_menu",
+    'PAINT_VERTEX': "VIEW3D_PT_paint_vertex_context_menu",
+    'SCULPT': "VIEW3D_PT_sculpt_context_menu",
+}
+
+
+def _context_menu_idname(area_type, object_mode=None):
+    """The context menu that belongs to this editor, or None when it has none."""
+    if area_type == 'VIEW_3D':
+        return _VIEW3D_CONTEXT_MENUS.get(object_mode or 'OBJECT',
+                                         "VIEW3D_MT_object_context_menu")
+    return _CONTEXT_MENUS.get(area_type)
+
+
+def _pick_area(areas):
+    """The biggest area that is not the status bar.
+
+    Kept free of bpy so the choice can be tested without a window.
+    """
+    best, best_size = None, -1
+    for area in areas:
+        if getattr(area, "type", None) == 'STATUSBAR':
+            continue
+        size = int(getattr(area, "width", 0)) * int(getattr(area, "height", 0))
+        if size > best_size:
+            best, best_size = area, size
+    return best
+
+
+def _area_override(context, area, region=None):
+    """Context to run an editor operator in, from a status bar button.
+
+    The button is drawn in the status bar, so context.area is the status bar, not
+    the editor the user wants changed. Everything the screen operators read has to
+    be handed back explicitly.
+    """
+    override = {"area": area}
+    window = getattr(context, "window", None)
+    if window is not None:
+        override["window"] = window
+        screen = getattr(window, "screen", None)
+        if screen is not None:
+            override["screen"] = screen
+    if region is not None:
+        override["region"] = region
+    return override
+
+
+def _target_area(context):
+    """The editor a status bar button should act on."""
+    window = getattr(context, "window", None)
+    screen = getattr(window, "screen", None) if window else None
+    if screen is None:
+        return None
+    return _pick_area(list(screen.areas))
+
+
+class TOUCH_OT_set_editor(bpy.types.Operator):
+    bl_idname = "touch.set_editor"
+    bl_label = "Switch Editor"
+    bl_description = "Change the main editor, so no screen can hold you"
+
+    space_type: bpy.props.StringProperty(default='VIEW_3D')
+
+    def execute(self, context):
+        area = _target_area(context)
+        if area is None:
+            self.report({'WARNING'}, "No editor to change")
+            return {'CANCELLED'}
+        if area.type == self.space_type:
+            self.report({'INFO'}, "Already showing that editor")
+            return {'FINISHED'}
+        try:
+            with bpy.context.temp_override(**_area_override(context, area)):
+                bpy.ops.screen.space_type_set_or_cycle(space_type=self.space_type)
+        except Exception as exc:
+            self.report({'ERROR'}, f"Could not switch editor: {exc}")
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+class TOUCH_OT_exit_fullscreen(bpy.types.Operator):
+    bl_idname = "touch.exit_fullscreen"
+    bl_label = "Exit Fullscreen"
+    bl_description = "Leave a maximised editor and get the other editors back"
+
+    def execute(self, context):
+        area = _target_area(context)
+        if area is None:
+            return {'CANCELLED'}
+        try:
+            with bpy.context.temp_override(**_area_override(context, area)):
+                bpy.ops.screen.screen_full_area(use_hide_panels=False)
+        except Exception as exc:
+            self.report({'WARNING'}, f"Nothing to restore: {exc}")
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+class TOUCH_OT_open_sidebar(bpy.types.Operator):
+    bl_idname = "touch.open_sidebar"
+    bl_label = "Open Sidebar"
+    bl_description = "Reopen the sidebar that holds the add-on panels"
+
+    def execute(self, context):
+        area = _target_area(context)
+        if area is None or area.type != 'VIEW_3D':
+            self.report({'WARNING'}, "Switch to the 3D viewport first")
+            return {'CANCELLED'}
+        space = area.spaces.active
+        if space is None or not hasattr(space, "show_region_ui"):
+            return {'CANCELLED'}
+        space.show_region_ui = True
+        return {'FINISHED'}
+
+
+class TOUCH_OT_context_menu(bpy.types.Operator):
+    bl_idname = "touch.context_menu"
+    bl_label = "This Editor's Menu"
+    bl_description = "Open the editor's own right-click menu, without a long press"
+
+    def execute(self, context):
+        area = _target_area(context)
+        if area is None:
+            return {'CANCELLED'}
+        mode = None
+        if area.type == 'VIEW_3D':
+            obj = getattr(context, "object", None)
+            mode = getattr(obj, "mode", None) if obj is not None else None
+        idname = _context_menu_idname(area.type, mode)
+        if idname:
+            try:
+                with bpy.context.temp_override(**_area_override(context, area)):
+                    bpy.ops.wm.call_menu(name=idname)
+                return {'FINISHED'}
+            except Exception:
+                pass
+        # Nothing named for this editor: ask the region for whatever it offers.
+        try:
+            window_region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+            if window_region is None:
+                raise RuntimeError("this editor has no window region")
+            with bpy.context.temp_override(**_area_override(context, area, window_region)):
+                bpy.ops.screen.region_context_menu()
+            return {'FINISHED'}
+        except Exception as exc:
+            self.report({'WARNING'}, f"No menu here: {exc}")
+            return {'CANCELLED'}
+
+
+class TOUCH_MT_editors(bpy.types.Menu):
+    bl_label = "Switch editor"
+
+    def draw(self, _context):
+        layout = self.layout
+        for space_type, label, icon in _editor_items():
+            op = layout.operator("touch.set_editor", text=label, icon=icon)
+            op.space_type = space_type
+
+
+class TOUCH_MT_escape(bpy.types.Menu):
+    bl_label = "Get out of here"
+
+    def draw(self, _context):
+        layout = self.layout
+        col = layout.column()
+        col.scale_y = 1.5
+        op = col.operator("touch.set_editor", text="Back to 3D View", icon='VIEW3D')
+        op.space_type = 'VIEW_3D'
+        col.operator("touch.exit_fullscreen", text="Exit fullscreen", icon='WINDOW')
+        col.operator("touch.open_sidebar", text="Open sidebar", icon='MENU_PANEL')
+        col.separator()
+        col.operator("touch.context_menu", text="This editor's menu", icon='MENU_PANEL')
+        col.operator("touch.restore_layout", text="Fix layout", icon='FILE_REFRESH')
+        col.separator()
+        col.scale_y = 1.5
+        col.menu("TOUCH_MT_addons", text="Add-ons", icon='TOOL_SETTINGS')
+        col.menu("TOUCH_MT_editors", text="Switch editor", icon='FILE_REFRESH')
+
+
+def _draw_statusbar_menu(self, context):
+    """The way out of any editor.
+
+    Appended to the status bar, which is the only surface every editor draws, and
+    put in its left region beside KEYBOARD so it cannot be scrolled off the edge.
+    """
+    region = getattr(context, "region", None)
+    if region is None:
+        return
+    # Same rule the status bar itself follows: when a left region exists the button
+    # belongs there and nowhere else, but a window restored from an older layout may
+    # have only one region, and then this is the only chance to draw it.
+    area = getattr(context, "area", None)
+    regions = getattr(area, "regions", ()) if area is not None else ()
+    if any(getattr(r, "alignment", None) == 'LEFT' for r in regions):
+        if region.alignment != 'LEFT':
+            return
+    self.layout.menu("TOUCH_MT_escape", text="MENU", icon='MENU_PANEL')
+
+
+_statusbar_owner = None
+
+
+def _install_statusbar_menu():
+    global _statusbar_owner
+    if _statusbar_owner is not None:
+        return
+    cls = getattr(bpy.types, "STATUSBAR_HT_header", None)
+    if cls is None or not hasattr(cls, "append"):
+        return
+    try:
+        cls.append(_draw_statusbar_menu)
+        _statusbar_owner = cls
+    except Exception:
+        _statusbar_owner = None
+
+
+def _remove_statusbar_menu():
+    global _statusbar_owner
+    if _statusbar_owner is None:
+        return
+    try:
+        _statusbar_owner.remove(_draw_statusbar_menu)
+    except Exception:
+        pass
+    _statusbar_owner = None
+
+
 classes = (
     TOUCH_PG_settings,
     TOUCH_OT_region_toggle,
@@ -764,6 +1047,12 @@ classes = (
     TOUCH_OT_viewport_only,
     TOUCH_OT_face_push,
     TOUCH_MT_addons,
+    TOUCH_OT_set_editor,
+    TOUCH_OT_exit_fullscreen,
+    TOUCH_OT_open_sidebar,
+    TOUCH_OT_context_menu,
+    TOUCH_MT_editors,
+    TOUCH_MT_escape,
     TOUCH_PT_panel,
     TOUCH_AP_preferences,
 )
@@ -775,6 +1064,7 @@ def register():
     bpy.types.Scene.touch_ui = bpy.props.PointerProperty(type=TOUCH_PG_settings)
     _install_chevrons()
     _install_addons_menu()
+    _install_statusbar_menu()
     try:
         bpy.app.timers.register(_startup_tick, first_interval=3.0)
     except Exception:
@@ -788,6 +1078,7 @@ def unregister():
         pass
     _remove_chevrons()
     _remove_addons_menu()
+    _remove_statusbar_menu()
     if hasattr(bpy.types.Scene, "touch_ui"):
         del bpy.types.Scene.touch_ui
     for cls in reversed(classes):

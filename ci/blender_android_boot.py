@@ -217,17 +217,106 @@ def _wire_network():
     return bundle
 
 
+
+def _addon_search_dirs():
+    """Where the add-ons may live, most likely first.
+
+    The boot script runs from scripts/startup/, so its own location is the reliable
+    way to find scripts/addons. On Android the scripts tree is served from the APK,
+    where opening a known path works but listing a directory does not. addon_utils
+    only ever lists, so it found nothing and every add-on reported "No module named
+    <name>" even though the files were shipped.
+    """
+    out = []
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        out.append(os.path.join(os.path.dirname(here), "addons"))
+    except Exception:
+        pass
+    try:
+        for path in bpy.utils.script_paths("addons"):
+            if path and path not in out:
+                out.append(path)
+    except Exception:
+        pass
+    return out
+
+
+def _enable_by_path(name, directories):
+    """Import one add-on straight from its file and register it.
+
+    Never lists a directory: it opens <dir>/<name>/__init__.py directly, which is
+    the one operation the APK-backed scripts tree always supports.
+    """
+    import importlib.util
+    import sys
+
+    for directory in directories:
+        candidate = os.path.join(directory, name, "__init__.py")
+        try:
+            if not os.path.exists(candidate):
+                continue
+        except Exception:
+            continue
+        spec = importlib.util.spec_from_file_location(name, candidate)
+        if spec is None or spec.loader is None:
+            continue
+        module = importlib.util.module_from_spec(spec)
+        if directory not in sys.path:
+            sys.path.insert(0, directory)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+            register = getattr(module, "register", None)
+            if register is not None:
+                register()
+        except Exception:
+            sys.modules.pop(name, None)
+            raise
+        # An add-on loaded this way is not in preferences, and several read
+        # bpy.context.preferences.addons[__package__].preferences while registering.
+        try:
+            addons = bpy.context.preferences.addons
+            if name not in addons:
+                addons.new()
+                addons[-1].module = name
+        except Exception:
+            pass
+        return True
+    return False
+
+
 def _enable_all():
     import addon_utils
     bundle = _wire_network()
 
+    directories = _addon_search_dirs()
     report = []
+    # Say which directory was used and whether it can be listed at all. The listing
+    # is the whole reason the old path failed, so its result belongs in the log.
+    for directory in directories:
+        try:
+            entries = len(os.listdir(directory))
+            report.append("addons dir %s (%d entries)" % (directory, entries))
+            break
+        except Exception as exc:
+            report.append("addons dir %s unreadable (%s)" % (directory, type(exc).__name__))
+
     for name in ADDONS:
         enabled = False
         try:
             enabled = bool(addon_utils.enable(name, default_set=True))
         except Exception:
             report.append("%s: enable raised %s" % (name, traceback.format_exc().strip().splitlines()[-1]))
+        if not enabled:
+            # addon_utils could not find it, which on Android means the scripts tree
+            # refused to be listed. Open the file directly instead.
+            try:
+                if _enable_by_path(name, directories):
+                    enabled = True
+                    report.append("%s: loaded by path" % name)
+            except Exception:
+                report.append("%s: by-path raised %s" % (name, traceback.format_exc().strip().splitlines()[-1]))
         if not enabled:
             try:
                 bpy.ops.preferences.addon_enable(module=name)

@@ -589,17 +589,49 @@ class TOUCH_OT_navigate(bpy.types.Operator):
 # Every bundled add-on, by the panel class that draws it. The sidebar they live in is
 # not reachable on a phone (N opens a different panel), so the header menu is the only
 # reliable way in. Labels say what the thing does, not what it was called.
+# (panel class, label, icon, sidebar tab). The tab is the panel's bl_category: it is
+# what the sidebar actually groups by, and without it the menu could only pop the
+# panel up instead of opening the tab the user was looking at.
 ADDON_PANELS = (
-    ("SCULTA_PT_panel", "Sculta 3D Parts (engine)", 'MESH_ICOSPHERE'),
-    ("MOTION_PT_panel", "Motion FX (After Effects)", 'SHADERFX'),
-    ("IMPORT_PT_panel", "Import & Share", 'IMPORT'),
-    ("MOCAP_PT_panel", "Mocap (video tracking)", 'CAMERA_DATA'),
-    ("TERRAIN_PT_panel", "Terrain Erosion", 'RNDCURVE'),
-    ("KEYS_PT_panel", "Big Keys (numbers)", 'EVENT_A'),
-    ("PERF_PT_panel", "Performance", 'SETTINGS'),
-    ("TOUCH_PT_panel", "Touch & Navigation", 'HAND'),
-    ("MCP_PT_panel", "MCP (agent control)", 'WORLD'),
+    ("SCULTA_PT_panel", "Sculta 3D Parts (engine)", 'MESH_ICOSPHERE', "Sculta"),
+    ("MOTION_PT_panel", "Motion FX (After Effects)", 'SHADERFX', "Motion FX"),
+    ("IMPORT_PT_panel", "Import & Share", 'IMPORT', "Import"),
+    ("MOCAP_PT_panel", "Mocap (video tracking)", 'CAMERA_DATA', "Mocap"),
+    ("TERRAIN_PT_panel", "Terrain Erosion", 'RNDCURVE', "Terrain"),
+    ("KEYS_PT_panel", "Big Keys (numbers)", 'EVENT_A', "Big Keys"),
+    ("PERF_PT_panel", "Performance", 'SETTINGS', "Performance"),
+    ("TOUCH_PT_panel", "Touch & Navigation", 'HAND', "Touch"),
+    ("MCP_PT_panel", "MCP (agent control)", 'WORLD', "MCP"),
 )
+
+
+class TOUCH_OT_open_panel(bpy.types.Operator):
+    bl_idname = "touch.open_panel"
+    bl_label = "Open Panel"
+    bl_description = "Open the sidebar on a specific tab"
+
+    category: bpy.props.StringProperty(default="")
+
+    def execute(self, context):
+        area = _target_area(context)
+        if area is None or area.type != 'VIEW_3D':
+            self.report({"WARNING"}, "Switch to the 3D viewport first")
+            return {"CANCELLED"}
+        space = area.spaces.active
+        if space is None:
+            return {"CANCELLED"}
+        # Show the sidebar, then select the tab. Doing only the first is what made the
+        # menu open a sidebar that was not the one on screen.
+        space.show_region_ui = True
+        if self.category:
+            for region in area.regions:
+                if region.type == 'UI':
+                    try:
+                        region.active_panel_category = self.category
+                    except Exception:
+                        pass
+                    break
+        return {"FINISHED"}
 
 
 class TOUCH_MT_addons(bpy.types.Menu):
@@ -610,12 +642,12 @@ class TOUCH_MT_addons(bpy.types.Menu):
     def draw(self, context):
         layout = self.layout
         any_shown = False
-        for panel, label, icon in ADDON_PANELS:
+        for panel, label, icon, category in ADDON_PANELS:
             if not hasattr(bpy.types, panel):
                 # The add-on did not load; listing it would raise on click.
                 continue
             any_shown = True
-            layout.operator("wm.call_panel", text=label, icon=icon).name = panel
+            layout.operator("touch.open_panel", text=label, icon=icon).category = category
         if not any_shown:
             layout.label(text="No add-ons loaded", icon='ERROR')
         # The way out belongs in every menu that can be reached, not only the
@@ -1136,6 +1168,7 @@ classes = (
     TOUCH_MT_editors,
     TOUCH_OT_maximize_area,
     TOUCH_OT_previous_layout,
+    TOUCH_OT_open_panel,
     TOUCH_MT_layout,
     TOUCH_MT_escape,
     TOUCH_PT_panel,

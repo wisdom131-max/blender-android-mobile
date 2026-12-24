@@ -15,6 +15,7 @@ of surfacing as one opaque connection error.
 """
 
 import http.client
+import os
 import random
 import socket
 import ssl
@@ -184,6 +185,53 @@ def _dechunk(payload):
     return b"".join(out)
 
 
+_UNSET = object()
+_SESSION = _UNSET
+
+
+def _requests_session():
+    """A shared requests session, or None when the library is missing.
+
+    Blender's own extension downloader uses requests, and on this Android build
+    that path reaches the network while a bare urllib call is refused, so requests
+    is tried first. It also carries its own certifi bundle, which is why the
+    extensions work even when the system trust store is unusable.
+    """
+    global _SESSION
+    if _SESSION is _UNSET:
+        try:
+            import requests
+            _SESSION = requests.Session()
+        except Exception:
+            _SESSION = None
+    return _SESSION
+
+
+def download(url, dest, timeout=180):
+    """Save a URL to a file, through the same transport request() prefers."""
+    folder = os.path.dirname(dest)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    session = _requests_session()
+    if session is not None:
+        try:
+            response = session.get(url, stream=True, timeout=timeout)
+            response.raise_for_status()
+            with open(dest, "wb") as handle:
+                for chunk in response.iter_content(65536):
+                    if chunk:
+                        handle.write(chunk)
+            return dest
+        except Exception:
+            pass
+    status, payload = request("GET", url, timeout=timeout)
+    if status != 200:
+        raise OSError("download failed: HTTP %s" % status)
+    with open(dest, "wb") as handle:
+        handle.write(payload)
+    return dest
+
+
 def request(method, url, body=None, headers=None, timeout=30):
     """(status, body) for a URL, trying the normal path before the fallback."""
     parts = urlsplit(url)
@@ -200,6 +248,19 @@ def request(method, url, body=None, headers=None, timeout=30):
         body = body.encode("utf-8")
 
     errors = []
+
+    # requests first: it is the transport Blender's own extension downloader uses,
+    # and on this Android build that path reaches the network while a bare urllib
+    # or http.client call is refused. It also carries its own certifi bundle.
+    session = _requests_session()
+    if session is not None:
+        try:
+            response = session.request(method, url, data=body,
+                                       headers=headers or {}, timeout=timeout)
+            return response.status_code, response.content
+        except Exception as exc:
+            errors.append("requests: %s: %s" % (type(exc).__name__, exc))
+
     try:
         conn = http.client.HTTPSConnection(host, port, timeout=timeout)
         conn.request(method, path, body=body, headers=sent)

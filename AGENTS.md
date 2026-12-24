@@ -1011,3 +1011,41 @@ present as exact strings in bpy's binary while a nonsense control name is not, s
 raise inside draw() and break the menu.
 
 **Files:** addon/touch_ui/__init__.py.
+
+### 2026-12-24 23:30 WAT — portrait rotation and the runaway UI size, both with their real blockers
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* identical.
+
+**Bug 1: the app rotated to portrait.** Two patches were fighting and one silently did nothing.
+`apply-integration.sh` rewrote `android:screenOrientation="user"` to **"fullSensor"** early on
+("rotation follows the sensor"), and `ci/patch-orientation.py` ran later still looking for the literal
+`"user"`. It found nothing, printed `screenOrientation anchor missing`, and continued. The build stayed
+green and the APK shipped with fullSensor, which is why the earlier attempt "did not work". Confirmed
+in run #76's log: `orientation: screenOrientation anchor missing`.
+
+Fix: the fullSensor rewrite is deleted, so orientation is set in exactly one place. patch-orientation.py
+now normalises ANY value (`user`, `fullSensor`, `unspecified`, anything) to `sensorLandscape`, inserts
+the attribute onto `<activity>` when it is absent, then re-reads the manifest and exits non-zero unless
+the file really declares landscape, so it can never regress silently again. Verified against four
+manifests: user, fullSensor, missing attribute (inserted) and no activity tag (exit 1).
+
+**Bug 2: the interface grew until it covered the screen.** `preferences.system.ui_scale` is READ-ONLY
+in Blender 5 (verified: is_readonly=True, value 0.0). The writable setting is
+`preferences.view.ui_scale` (0.5 to 6.0). Every scale write in this add-on and in the build-appended
+startup tick targeted the read-only one, raised AttributeError and was swallowed, so the size button
+never worked and the startup size was never applied. What the owner saw was `view.ui_scale` drifting up
+with each rotation, up to 6.0.
+
+Fix: `_ui_scale_holder/_get_ui_scale/_set_ui_scale` pick the writable preference (view, then system),
+clamp to MAX_UI_SCALE=1.6, and every call site now goes through them, including the build-appended
+`_android_startup_tick`. Added `touch.reset_ui` ("Reset interface size") to the Layout and fullscreen
+menu so a huge interface is always recoverable in one tap, and `_ui_scale_guard`, a 2s timer that pulls
+the value back to the default only when it exceeds the slider's maximum, so it never fights a
+deliberate in-range choice. Locking orientation to landscape also removes the rotation that was
+feeding the drift.
+
+**Verified** in Blender 5.0.1: guard 3.4 -> 0.85, in-range 1.25 untouched, reset -> 1.0, a 9.0 write
+clamps to 1.6, startup tick pulls 2.9 -> 0.85 and registers the guard timer.
+
+**Files:** ci/patch-orientation.py, ci/apply-integration.sh, addon/touch_ui/__init__.py.

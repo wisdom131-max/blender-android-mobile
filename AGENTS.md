@@ -907,3 +907,25 @@ MENU_PANEL, VIEW3D), because an invalid icon raises inside draw() and the whole 
 to open.
 
 **Files:** addon/touch_ui/__init__.py.
+
+### 2026-12-24 10:05 WAT — one-tap Network test in the MCP panel
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**Why:** diagnosing the phone's network through pasted console commands kept being truncated, and
+`socket.if_nameindex()` raises PermissionError on Android because SELinux denies netlink sockets to
+ordinary apps, which sent the last probe down a blind alley. The answer belongs on screen.
+
+**Built:** `net.diagnose()` returns plain standalone lines: DNS and a TCP connect for 1.1.1.1, 8.8.8.8,
+the relay host and raw.githubusercontent.com, plus a connect to the local bridge (which proves sockets
+work at all when every remote one fails) and which resolver route `resolve()` used. `mcp.net_test`
+shows them in a dialog from a Network test button in the MCP panel, so no console is needed.
+
+**Bug found by running it:** `diagnose()` referenced LOCAL_HOST/LOCAL_PORT, which live in relay.py, so
+it raised NameError. net.py now owns BRIDGE_HOST/BRIDGE_PORT and needs no import from relay.
+
+**Verified** in Blender 5.0.1: all four hosts resolve and connect OK, the bridge line correctly reports
+ConnectionRefusedError when the bridge is not started, and the resolve line shows the route taken.
+
+**Files:** addon/mcp_bridge/net.py, addon/mcp_bridge/__init__.py.

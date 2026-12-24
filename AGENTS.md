@@ -862,3 +862,27 @@ standalone fetched copy still runs.
 
 **Bug found by testing:** the fallback's error formatter had three placeholders and four arguments
 (`"%s via %s: %s"` with source/address/type/exc), which raised TypeError and hid the real cause.
+
+### 2026-12-24 09:40 WAT — two MENU buttons: installs were not idempotent across add-on reloads
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**Symptom:** the owner reported TWO menus in the status bar after the repair paste.
+
+**Cause:** `_install_statusbar_menu`, `_install_addons_menu` and `_install_chevrons` guarded
+themselves with module-level globals. A second load of the add-on creates a fresh module object, so
+those globals reset and every draw handler was appended a second time. The repair paste loaded each
+add-on twice because the candidate directory list could contain the same path twice, so the log
+showed `on touch_ui` twice and the status bar got two MENU buttons.
+
+**Fix:** `_append_once(owner, function, key)` records the installed handler on the Blender class
+itself (`_touch_installed_draws`), which survives a reload, and removes its previous handler before
+appending. `_detach(owner, key)` replaces the old remove paths. Proven with a stand-in host that has
+Blender's append/remove semantics: three loads leave exactly one handler, and it is the newest
+module's, so no handler is left pointing at an unregistered module.
+
+**Also:** the repair paste now de-duplicates its candidate directories and stops at the first that
+loads each add-on, so `on <name>` prints once instead of twice.
+
+**Files:** addon/touch_ui/__init__.py.

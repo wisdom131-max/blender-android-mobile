@@ -618,6 +618,10 @@ class TOUCH_MT_addons(bpy.types.Menu):
             layout.operator("wm.call_panel", text=label, icon=icon).name = panel
         if not any_shown:
             layout.label(text="No add-ons loaded", icon='ERROR')
+        # The way out belongs in every menu that can be reached, not only the
+        # status bar one: someone hunting for the exit will open whichever is nearest.
+        layout.separator()
+        layout.menu("TOUCH_MT_layout", text="Layout and fullscreen", icon='WINDOW')
 
 
 def _draw_addons_button(self, context):
@@ -999,6 +1003,64 @@ class TOUCH_MT_editors(bpy.types.Menu):
             op.space_type = space_type
 
 
+class TOUCH_OT_maximize_area(bpy.types.Operator):
+    bl_idname = "touch.maximize_area"
+    bl_label = "Maximise This Area"
+    bl_description = "Fill the window with this editor (Ctrl+Space); the same key brings the others back"
+
+    def execute(self, context):
+        area = _target_area(context)
+        if area is None:
+            self.report({"WARNING"}, "No editor to maximise")
+            return {"CANCELLED"}
+        try:
+            with bpy.context.temp_override(**_area_override(context, area)):
+                bpy.ops.screen.screen_full_area(use_hide_panels=False)
+        except Exception as exc:
+            self.report({"WARNING"}, "Could not maximise: %s" % exc)
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class TOUCH_OT_previous_layout(bpy.types.Operator):
+    bl_idname = "touch.previous_layout"
+    bl_label = "Restore Previous Layout"
+    bl_description = "Undo a fullscreen area and go back to the layout from before it"
+
+    def execute(self, context):
+        area = _target_area(context)
+        if area is None:
+            self.report({"WARNING"}, "No editor to restore")
+            return {"CANCELLED"}
+        try:
+            with bpy.context.temp_override(**_area_override(context, area)):
+                bpy.ops.screen.back_to_previous()
+        except Exception as exc:
+            self.report({"WARNING"}, "Nothing to restore: %s" % exc)
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class TOUCH_MT_layout(bpy.types.Menu):
+    bl_label = "Layout and fullscreen"
+
+    def draw(self, _context):
+        layout = self.layout
+        col = layout.column()
+        col.scale_y = 1.5
+        # The shortcuts are printed in the labels on purpose: the point of this menu
+        # is to get someone out of a fullscreen area, and the key that does it is
+        # worth learning while they are here.
+        col.operator("touch.exit_fullscreen", text="Exit fullscreen   Ctrl+Space",
+                     icon='WINDOW')
+        col.operator("touch.maximize_area", text="Maximise this area   Ctrl+Space",
+                     icon='WINDOW')
+        col.operator("touch.previous_layout", text="Restore previous layout",
+                     icon='FILE_REFRESH')
+        col.separator()
+        col.operator("touch.open_sidebar", text="Open sidebar   N", icon='MENU_PANEL')
+        col.operator("touch.restore_layout", text="Fix layout", icon='FILE_REFRESH')
+
 class TOUCH_MT_escape(bpy.types.Menu):
     bl_label = "Get out of here"
 
@@ -1006,15 +1068,13 @@ class TOUCH_MT_escape(bpy.types.Menu):
         layout = self.layout
         col = layout.column()
         col.scale_y = 1.5
-        op = col.operator("touch.set_editor", text="Back to 3D View", icon='VIEW3D')
+        op = col.operator("touch.set_editor", text="Back to 3D View   Shift+F5",
+                          icon='VIEW3D')
         op.space_type = 'VIEW_3D'
-        col.operator("touch.exit_fullscreen", text="Exit fullscreen", icon='WINDOW')
-        col.operator("touch.open_sidebar", text="Open sidebar", icon='MENU_PANEL')
+        col.menu("TOUCH_MT_layout", text="Layout and fullscreen", icon='WINDOW')
         col.separator()
         col.operator("touch.context_menu", text="This editor's menu", icon='MENU_PANEL')
-        col.operator("touch.restore_layout", text="Fix layout", icon='FILE_REFRESH')
         col.separator()
-        col.scale_y = 1.5
         col.menu("TOUCH_MT_addons", text="Add-ons", icon='TOOL_SETTINGS')
         col.menu("TOUCH_MT_editors", text="Switch editor", icon='FILE_REFRESH')
 
@@ -1074,6 +1134,9 @@ classes = (
     TOUCH_OT_open_sidebar,
     TOUCH_OT_context_menu,
     TOUCH_MT_editors,
+    TOUCH_OT_maximize_area,
+    TOUCH_OT_previous_layout,
+    TOUCH_MT_layout,
     TOUCH_MT_escape,
     TOUCH_PT_panel,
     TOUCH_AP_preferences,

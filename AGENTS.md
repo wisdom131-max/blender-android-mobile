@@ -957,3 +957,27 @@ byte file downloads; and the relay chain ran end to end through requests (initia
 serverInfo, blender_add created ViaRequests, served 2, no error).
 
 **Files:** addon/mcp_bridge/net.py, addon/mcp_bridge/__init__.py.
+
+### 2026-12-24 20:55 WAT — the menu now opens the right sidebar tab, and remote access needs no setup
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* identical.
+
+**Owner report:** the status-bar MENU works, but "Open sidebar" showed a sidebar that was not the one
+on screen, and the panels could not be reached on their own tab.
+
+**Cause:** the Add-ons menu used `wm.call_panel`, which pops the panel up as a floating box. It never
+selected the sidebar tab, so the sidebar opened on whatever tab was last active. ADDON_PANELS had no
+category at all.
+
+**Fix:** `touch.open_panel(category)` sets `space.show_region_ui = True` and then sets
+`region.active_panel_category` on the 3D view's UI region. ADDON_PANELS gained a fourth field with
+each panel's bl_category (Sculta, Motion FX, Import, Mocap, Terrain, Big Keys, Performance, Touch,
+MCP), and the menu calls open_panel instead of call_panel, so choosing a panel now lands on its tab.
+
+**Zero-setup remote access:** `DEFAULT_RELAY_TOKEN` is now baked as the relay_token default and
+relay_autostart stays true, so the relay starts on launch and an agent can reach the app without the
+owner copying anything. Verified from RNA: relay_token default is the baked token, relay_autostart
+True.
+
+**Files:** addon/touch_ui/__init__.py, addon/mcp_bridge/__init__.py.

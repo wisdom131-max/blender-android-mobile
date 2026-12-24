@@ -482,15 +482,13 @@ import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 changed = []
 
-# --- rotation: follow the device sensor, not the system auto-rotate switch ----
-manifest = root / "build_files/android/apk/app/src/main/AndroidManifest.xml"
-if manifest.exists():
-    text = manifest.read_text()
-    if 'android:screenOrientation="user"' in text:
-        text = text.replace('android:screenOrientation="user"',
-                            'android:screenOrientation="fullSensor"', 1)
-        manifest.write_text(text)
-        changed.append("rotation follows the sensor")
+# --- rotation: locked to landscape, in one place only -------------------------
+# This block used to rewrite screenOrientation to "fullSensor" here. That is what let
+# the app rotate to portrait: ci/patch-orientation.py runs later, still looked for the
+# literal value "user", found nothing because of this rewrite, printed "anchor
+# missing" and carried on, and the build stayed green with fullSensor in the APK.
+# Orientation is now set only by ci/patch-orientation.py, which normalises whatever
+# value is present and then verifies the manifest on disk before the build continues.
 
 # --- interface size + autosave ------------------------------------------------
 # The add-on was installed into the Blender tree by step 3; patch that copy.
@@ -536,8 +534,10 @@ def _android_autosave_tick():
 def _android_startup_tick():
     # Apply the interface size once, then reopen the last session.
     global _restore_done
+    # preferences.system.ui_scale is read-only in 5.x, so this write used to raise and
+    # was swallowed. _set_ui_scale picks the writable preference.
     try:
-        bpy.context.preferences.system.ui_scale = DEFAULT_UI_SCALE
+        _set_ui_scale(DEFAULT_UI_SCALE)
     except Exception:
         pass
     if not _restore_done:

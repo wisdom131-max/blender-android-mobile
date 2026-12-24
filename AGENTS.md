@@ -832,3 +832,33 @@ could be listed at all. It also creates the preferences entry, because several a
 can be fixed by one paste without waiting for an APK. Verified: enabled 2/2 present, ops live.
 
 **Files:** ci/blender_android_boot.py, ci/enable_addons.py (new).
+
+### 2026-12-24 10:15 WAT — internet fix that survives a poisoned resolver, and the script_paths bug (run #71)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**script_paths bug:** `bpy.utils.script_paths("addons")` raises TypeError in 5.x, where the
+signature is keyword-only (`*, subdir=None, user_pref=True, check_all=False, use_user=True,
+use_system_environment=True`). `_addon_search_dirs()` swallowed that in its try/except, so its
+second candidate silently never existed. Now tries `subdir="addons"` and falls back to
+`os.path.join(root, "addons")` for every root from the no-arg call.
+
+**Internet:** the owner's app fails every outbound HTTPS call with
+`ConnectionRefusedError [Errno 111]` at `socket.connect`, while the phone itself is online. That
+signature is a resolver or firewall answering 127.0.0.1 (VPN, private DNS, ad-blocker), not a
+certificate or permission problem. New `addon/mcp_bridge/net.py` keeps the ordinary path first and
+adds a fallback that does not use the device resolver: reject a 127./0. answer as a lie, resolve
+over DNS-over-HTTPS on port 443 (`1.1.1.1`, then `dns.google`, then `cloudflare-dns.com`, all with
+`Accept: application/dns-json`), then connect to that address and still verify the certificate
+against the real hostname via `server_hostname`. Plain UDP/53 to 1.1.1.1 and 8.8.8.8 is the last
+resort, because some networks block UDP.
+
+**Verified:** with `socket.getaddrinfo` poisoned to return 127.0.0.1 for the relay host, `resolve()`
+returned `(['216.24.57.16', '216.24.57.18'], 'doh')` and the full chain still worked: initialize
+returned serverInfo, `blender_add` created `PoisonedOK` in the scene, relay served 2, no errors.
+`relay.py` now calls `net.request` instead of urllib, with urllib kept as the ImportError path so a
+standalone fetched copy still runs.
+
+**Bug found by testing:** the fallback's error formatter had three placeholders and four arguments
+(`"%s via %s: %s"` with source/address/type/exc), which raised TypeError and hid the real cause.

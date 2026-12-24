@@ -589,17 +589,49 @@ class TOUCH_OT_navigate(bpy.types.Operator):
 # Every bundled add-on, by the panel class that draws it. The sidebar they live in is
 # not reachable on a phone (N opens a different panel), so the header menu is the only
 # reliable way in. Labels say what the thing does, not what it was called.
+# (panel class, label, icon, sidebar tab). The tab is the panel's bl_category: it is
+# what the sidebar actually groups by, and without it the menu could only pop the
+# panel up instead of opening the tab the user was looking at.
 ADDON_PANELS = (
-    ("SCULTA_PT_panel", "Sculta 3D Parts (engine)", 'MESH_ICOSPHERE'),
-    ("MOTION_PT_panel", "Motion FX (After Effects)", 'SHADERFX'),
-    ("IMPORT_PT_panel", "Import & Share", 'IMPORT'),
-    ("MOCAP_PT_panel", "Mocap (video tracking)", 'CAMERA_DATA'),
-    ("TERRAIN_PT_panel", "Terrain Erosion", 'RNDCURVE'),
-    ("KEYS_PT_panel", "Big Keys (numbers)", 'EVENT_A'),
-    ("PERF_PT_panel", "Performance", 'SETTINGS'),
-    ("TOUCH_PT_panel", "Touch & Navigation", 'HAND'),
-    ("MCP_PT_panel", "MCP (agent control)", 'WORLD'),
+    ("SCULTA_PT_panel", "Sculta 3D Parts (engine)", 'MESH_ICOSPHERE', "Sculta"),
+    ("MOTION_PT_panel", "Motion FX (After Effects)", 'SHADERFX', "Motion FX"),
+    ("IMPORT_PT_panel", "Import & Share", 'IMPORT', "Import"),
+    ("MOCAP_PT_panel", "Mocap (video tracking)", 'CAMERA_DATA', "Mocap"),
+    ("TERRAIN_PT_panel", "Terrain Erosion", 'RNDCURVE', "Terrain"),
+    ("KEYS_PT_panel", "Big Keys (numbers)", 'EVENT_A', "Big Keys"),
+    ("PERF_PT_panel", "Performance", 'SETTINGS', "Performance"),
+    ("TOUCH_PT_panel", "Touch & Navigation", 'HAND', "Touch"),
+    ("MCP_PT_panel", "MCP (agent control)", 'WORLD', "MCP"),
 )
+
+
+class TOUCH_OT_open_panel(bpy.types.Operator):
+    bl_idname = "touch.open_panel"
+    bl_label = "Open Panel"
+    bl_description = "Open the sidebar on a specific tab"
+
+    category: bpy.props.StringProperty(default="")
+
+    def execute(self, context):
+        area = _target_area(context)
+        if area is None or area.type != 'VIEW_3D':
+            self.report({"WARNING"}, "Switch to the 3D viewport first")
+            return {"CANCELLED"}
+        space = area.spaces.active
+        if space is None:
+            return {"CANCELLED"}
+        # Show the sidebar, then select the tab. Doing only the first is what made the
+        # menu open a sidebar that was not the one on screen.
+        space.show_region_ui = True
+        if self.category:
+            for region in area.regions:
+                if region.type == 'UI':
+                    try:
+                        region.active_panel_category = self.category
+                    except Exception:
+                        pass
+                    break
+        return {"FINISHED"}
 
 
 class TOUCH_MT_addons(bpy.types.Menu):
@@ -610,18 +642,19 @@ class TOUCH_MT_addons(bpy.types.Menu):
     def draw(self, context):
         layout = self.layout
         any_shown = False
-        for panel, label, icon in ADDON_PANELS:
+        for panel, label, icon, category in ADDON_PANELS:
             if not hasattr(bpy.types, panel):
                 # The add-on did not load; listing it would raise on click.
                 continue
             any_shown = True
-            layout.operator("wm.call_panel", text=label, icon=icon).name = panel
+            layout.operator("touch.open_panel", text=label, icon=icon).category = category
         if not any_shown:
             layout.label(text="No add-ons loaded", icon='ERROR')
         # The way out belongs in every menu that can be reached, not only the
         # status bar one: someone hunting for the exit will open whichever is nearest.
         layout.separator()
         layout.menu("TOUCH_MT_layout", text="Layout and fullscreen", icon='WINDOW')
+        layout.menu("TOUCH_MT_panels", text="Panels", icon='MENU_PANEL')
 
 
 def _draw_addons_button(self, context):
@@ -1061,6 +1094,121 @@ class TOUCH_MT_layout(bpy.types.Menu):
         col.operator("touch.open_sidebar", text="Open sidebar   N", icon='MENU_PANEL')
         col.operator("touch.restore_layout", text="Fix layout", icon='FILE_REFRESH')
 
+class TOUCH_OT_show_area(bpy.types.Operator):
+    bl_idname = "touch.show_area"
+    bl_label = "Show Panel"
+    bl_description = "Show this panel on the right, creating it if it is not there"
+
+    space_type: bpy.props.StringProperty(default='OUTLINER')
+    # The Timeline is not its own editor: it is the Dope Sheet with mode TIMELINE.
+    mode: bpy.props.StringProperty(default="")
+    factor: bpy.props.FloatProperty(default=0.72, min=0.2, max=0.9)
+
+    def _areas(self, context):
+        window = getattr(context, "window", None)
+        screen = getattr(window, "screen", None) if window else None
+        return screen, (list(screen.areas) if screen else [])
+
+    def _leave_fullscreen(self, context, areas):
+        """A maximised area hides every other panel while keeping it alive."""
+        if len(areas) != 1:
+            return False
+        try:
+            with bpy.context.temp_override(**_area_override(context, areas[0])):
+                bpy.ops.screen.screen_full_area(use_hide_panels=False)
+            return True
+        except Exception:
+            return False
+
+    def _apply_mode(self, area):
+        if not self.mode:
+            return
+        space = area.spaces.active if area.spaces else None
+        if space is None:
+            return
+        try:
+            space.mode = self.mode
+        except Exception:
+            pass
+
+    def execute(self, context):
+        screen, areas = self._areas(context)
+        if screen is None or not areas:
+            self.report({"WARNING"}, "No screen to change")
+            return {"CANCELLED"}
+
+        # Step 1: if everything is maximised, restore the layout first. The panel may
+        # already exist and simply be hidden behind the fullscreen area.
+        if self._leave_fullscreen(context, areas):
+            screen, areas = self._areas(context)
+
+        # Step 2: already there. Just make sure it shows the right mode.
+        for area in areas:
+            if area.type == self.space_type:
+                self._apply_mode(area)
+                self.report({"INFO"}, "Already showing")
+                return {"FINISHED"}
+
+        # Step 3: create it by splitting the editor being looked at.
+        target = _target_area(context) or areas[0]
+        if target.type == 'STATUSBAR' or target.type == 'TOPBAR':
+            target = areas[0]
+        before = {area.as_pointer() for area in areas}
+        try:
+            with bpy.context.temp_override(**_area_override(context, target)):
+                bpy.ops.screen.area_split(
+                    direction='VERTICAL',
+                    factor=self.factor,
+                    cursor=(target.x + target.width // 2, target.y + target.height // 2),
+                )
+        except Exception as exc:
+            self.report({"WARNING"}, "Could not split the editor: %s" % exc)
+            return {"CANCELLED"}
+
+        _screen, after = self._areas(context)
+        created = [area for area in after if area.as_pointer() not in before]
+        if not created:
+            self.report({"WARNING"}, "No new panel appeared")
+            return {"CANCELLED"}
+        area = created[0]
+
+        # Keep the new panel on the right-hand side whatever the split produced.
+        if area.x < target.x:
+            try:
+                with bpy.context.temp_override(**_area_override(context, area)):
+                    bpy.ops.screen.area_swap(
+                        cursor=(area.x + area.width // 2, area.y + area.height // 2))
+            except Exception:
+                pass
+
+        try:
+            with bpy.context.temp_override(**_area_override(context, area)):
+                bpy.ops.screen.space_type_set_or_cycle(space_type=self.space_type)
+        except Exception as exc:
+            self.report({"WARNING"}, "Could not show %s: %s" % (self.space_type, exc))
+            return {"CANCELLED"}
+        self._apply_mode(area)
+        self.report({"INFO"}, "Panel shown")
+        return {"FINISHED"}
+
+
+class TOUCH_MT_panels(bpy.types.Menu):
+    bl_label = "Panels"
+
+    def draw(self, _context):
+        layout = self.layout
+        col = layout.column()
+        col.scale_y = 1.5
+        col.operator("touch.open_sidebar", text="N-panel sidebar   N", icon='MENU_PANEL')
+        op = col.operator("touch.show_area", text="Outliner", icon='ALIGN_JUSTIFY')
+        op.space_type = 'OUTLINER'
+        op = col.operator("touch.show_area", text="Properties", icon='PROPERTIES')
+        op.space_type = 'PROPERTIES'
+        op = col.operator("touch.show_area", text="Timeline   (the player bar)", icon='PLAY')
+        op.space_type = 'DOPESHEET_EDITOR'
+        op.mode = 'TIMELINE'
+
+
 class TOUCH_MT_escape(bpy.types.Menu):
     bl_label = "Get out of here"
 
@@ -1072,6 +1220,7 @@ class TOUCH_MT_escape(bpy.types.Menu):
                           icon='VIEW3D')
         op.space_type = 'VIEW_3D'
         col.menu("TOUCH_MT_layout", text="Layout and fullscreen", icon='WINDOW')
+        col.menu("TOUCH_MT_panels", text="Panels", icon='MENU_PANEL')
         col.separator()
         col.operator("touch.context_menu", text="This editor's menu", icon='MENU_PANEL')
         col.separator()
@@ -1136,6 +1285,9 @@ classes = (
     TOUCH_MT_editors,
     TOUCH_OT_maximize_area,
     TOUCH_OT_previous_layout,
+    TOUCH_OT_show_area,
+    TOUCH_MT_panels,
+    TOUCH_OT_open_panel,
     TOUCH_MT_layout,
     TOUCH_MT_escape,
     TOUCH_PT_panel,

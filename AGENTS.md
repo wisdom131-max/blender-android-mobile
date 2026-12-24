@@ -775,3 +775,29 @@ hardcoded `IMAGE_DATA` (RNA says `IMAGE`), and dropped unverified `TOPBAR`/`UI` 
 is wrong; verify `blender_screenshot`/`blender_viewport_render` and `blender_undo`/`blender_redo`
 on device; finish auditing the remaining add-ons; decide whether to move autosave to shared
 storage so a reinstall keeps work.
+
+### 2026-12-24 09:10 WAT — remote access relay: the phone polls out, nothing connects in (run #69)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**Why:** the MCP bridge binds 127.0.0.1, so no agent outside the phone can reach it, and there was no
+way to inspect a broken install remotely. A tunnel binary in the APK was rejected (size, and a new
+failure mode in a green build). Instead the phone polls a relay over HTTPS.
+
+**Built:** `addon/mcp_bridge/relay.py` + backend function `blenderRelay` (app entity `RelayMessage`).
+`op=send|poll|reply|fetch`. `poll` marks a row delivered BEFORE returning it, so a request runs
+exactly once even with overlapping polls. Every call carries the shared token; a wrong token sees
+nothing. Each request is one JSON-RPC message forwarded verbatim to the local bridge over
+127.0.0.1:9876, so all 29 tools are reachable. Verified live in Blender 5.0.1: initialize,
+blender_execute and a tool error all round-tripped, served=3.
+
+**Rejected:** ntfy.sh. It worked (SSE and publish both verified) but the free tier rate-limits with
+HTTP 429 on both poll and publish, which made the channel unreliable within minutes. Keeping a
+third-party queue also leaks commands to a public topic.
+
+**Panel:** MCP panel gains Remote access (Start/Stop/status) and "New token and copy". Preferences
+gain relay_token and relay_autostart; the relay starts from a 6s timer after the bridge is up, so a
+remote agent is served with no tap once a token exists.
+
+**Files:** addon/mcp_bridge/relay.py (new), addon/mcp_bridge/__init__.py, functions/blenderRelay.ts.

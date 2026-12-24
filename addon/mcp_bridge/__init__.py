@@ -1070,12 +1070,21 @@ class MCP_AP_preferences(bpy.types.AddonPreferences):
         description="Open the agent port when Blender starts")
     port: bpy.props.IntProperty(
         name="Port", default=DEFAULT_PORT, min=1024, max=65535)
+    relay_token: bpy.props.StringProperty(
+        name="Relay token",
+        description="Shared secret that lets a remote agent drive this app through the relay")
+    relay_autostart: bpy.props.BoolProperty(
+        name="Start remote access on launch", default=True,
+        description="Keep the relay running so a remote agent can reach the app")
 
     def draw(self, context):
         layout = self.layout
         layout.prop(self, "autostart")
         layout.prop(self, "port")
         layout.label(text="Loopback only: %s" % DEFAULT_HOST, icon='LOCKED')
+        layout.separator()
+        layout.prop(self, "relay_autostart")
+        layout.prop(self, "relay_token")
 
 
 class MCP_OT_start(bpy.types.Operator):
@@ -1118,6 +1127,49 @@ class MCP_OT_copy_config(bpy.types.Operator):
         return {"FINISHED"}
 
 
+
+class MCP_OT_relay_start(bpy.types.Operator):
+    bl_idname = "mcp.relay_start"
+    bl_label = "Start remote access"
+    bl_description = "Let a remote agent drive this app through the relay"
+
+    def execute(self, context):
+        from . import relay
+        prefs = context.preferences.addons[__package__].preferences
+        token = (prefs.relay_token or "").strip()
+        if not token:
+            self.report({"WARNING"}, "Set a relay token first")
+            return {"CANCELLED"}
+        relay.start(token)
+        self.report({"INFO"}, "Remote access on")
+        return {"FINISHED"}
+
+
+class MCP_OT_relay_stop(bpy.types.Operator):
+    bl_idname = "mcp.relay_stop"
+    bl_label = "Stop remote access"
+
+    def execute(self, context):
+        from . import relay
+        relay.stop()
+        return {"FINISHED"}
+
+
+class MCP_OT_relay_token(bpy.types.Operator):
+    bl_idname = "mcp.relay_token"
+    bl_label = "New token and copy"
+    bl_description = "Make a fresh relay token and copy it, so it can be handed to an agent"
+
+    def execute(self, context):
+        import uuid
+        prefs = context.preferences.addons[__package__].preferences
+        token = uuid.uuid4().hex
+        prefs.relay_token = token
+        context.window_manager.clipboard = token
+        self.report({"INFO"}, "New token copied")
+        return {"FINISHED"}
+
+
 class MCP_PT_panel(bpy.types.Panel):
     bl_label = "MCP (agent control)"
     bl_space_type = 'VIEW_3D'
@@ -1146,8 +1198,24 @@ class MCP_PT_panel(bpy.types.Panel):
             col.label(text="Or open that address in a browser", icon='INFO')
         layout.label(text="Exposes scene, objects, operators, Sculta, assets", icon='INFO')
 
+        from . import relay as _relay
+        status = _relay.status()
+        remote = layout.box()
+        remote.label(text="Remote access", icon='WORLD' if status["running"] else 'LOCKED')
+        remote.label(text="Serving" if status["running"] else "Off")
+        if status["running"]:
+            remote.label(text="served: %d" % status["served"])
+        if status["last_error"]:
+            remote.label(text=str(status["last_error"])[:44], icon='ERROR')
+        row = remote.row(align=True)
+        row.scale_y = 1.5
+        row.operator("mcp.relay_start", text="Start", icon='PLAY')
+        row.operator("mcp.relay_stop", text="Stop", icon='PAUSE')
+        remote.operator("mcp.relay_token", text="New token and copy", icon='COPYDOWN')
 
-_classes = (MCP_AP_preferences, MCP_OT_start, MCP_OT_stop, MCP_OT_copy_config, MCP_PT_panel)
+
+_classes = (MCP_AP_preferences, MCP_OT_start, MCP_OT_stop, MCP_OT_copy_config,
+            MCP_OT_relay_start, MCP_OT_relay_stop, MCP_OT_relay_token, MCP_PT_panel)
 
 
 def register():
@@ -1158,6 +1226,21 @@ def register():
         if prefs.autostart:
             bpy.app.timers.register(lambda: start_server(port=prefs.port) and None,
                                     first_interval=4.0)
+
+        def _start_relay():
+            # Runs after the bridge is up, so a remote agent is served without the
+            # user tapping anything.
+            try:
+                token = (prefs.relay_token or "").strip()
+                if prefs.relay_autostart and token:
+                    from . import relay
+                    relay.start(token)
+            except Exception:
+                pass
+            return None
+
+        if prefs.relay_autostart and (prefs.relay_token or "").strip():
+            bpy.app.timers.register(_start_relay, first_interval=6.0)
     except Exception:
         pass
 

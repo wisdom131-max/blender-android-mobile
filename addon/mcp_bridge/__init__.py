@@ -1170,6 +1170,40 @@ class MCP_OT_relay_token(bpy.types.Operator):
         return {"FINISHED"}
 
 
+
+_net_report = []
+
+
+class MCP_OT_net_test(bpy.types.Operator):
+    bl_idname = "mcp.net_test"
+    bl_label = "Network test"
+    bl_description = "Check DNS and connections, and show exactly what works and what does not"
+
+    def _run(self):
+        global _net_report
+        try:
+            from . import net
+            _net_report = net.diagnose()
+        except Exception as exc:
+            _net_report = ["diagnose failed: %s: %s" % (type(exc).__name__, exc)]
+
+    def invoke(self, context, _event):
+        self._run()
+        return context.window_manager.invoke_props_dialog(self, width=460)
+
+    def draw(self, _context):
+        col = self.layout.column(align=True)
+        if not _net_report:
+            col.label(text="No results", icon='ERROR')
+        for line in _net_report:
+            col.label(text=line[:76])
+
+    def execute(self, _context):
+        self._run()
+        self.report({"INFO"}, _net_report[0] if _net_report else "no result")
+        return {"FINISHED"}
+
+
 class MCP_PT_panel(bpy.types.Panel):
     bl_label = "MCP (agent control)"
     bl_space_type = 'VIEW_3D'
@@ -1212,10 +1246,12 @@ class MCP_PT_panel(bpy.types.Panel):
         row.operator("mcp.relay_start", text="Start", icon='PLAY')
         row.operator("mcp.relay_stop", text="Stop", icon='PAUSE')
         remote.operator("mcp.relay_token", text="New token and copy", icon='COPYDOWN')
+        remote.operator("mcp.net_test", text="Network test", icon='WORLD_DATA')
 
 
 _classes = (MCP_AP_preferences, MCP_OT_start, MCP_OT_stop, MCP_OT_copy_config,
-            MCP_OT_relay_start, MCP_OT_relay_stop, MCP_OT_relay_token, MCP_PT_panel)
+            MCP_OT_relay_start, MCP_OT_relay_stop, MCP_OT_relay_token,
+            MCP_OT_net_test, MCP_PT_panel)
 
 
 def register():

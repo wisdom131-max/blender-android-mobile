@@ -233,10 +233,19 @@ def _addon_search_dirs():
         out.append(os.path.join(os.path.dirname(here), "addons"))
     except Exception:
         pass
+    # script_paths is keyword-only in 5.x (subdir=) and takes no argument at all in
+    # some builds, so both spellings are tried and neither is assumed.
     try:
-        for path in bpy.utils.script_paths("addons"):
+        for path in bpy.utils.script_paths(subdir="addons"):
             if path and path not in out:
                 out.append(path)
+    except Exception:
+        pass
+    try:
+        for root in bpy.utils.script_paths():
+            candidate = os.path.join(root, "addons")
+            if candidate not in out:
+                out.append(candidate)
     except Exception:
         pass
     return out

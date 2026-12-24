@@ -27,6 +27,10 @@ import bpy
 from bpy.props import BoolProperty, FloatProperty
 
 DEFAULT_UI_SCALE = 0.85
+# The interface must never grow past what the slider allows. Anything above this is
+# not a choice the user made, it is drift, and drift is what made the UI cover the
+# whole screen and get bigger on every attempt.
+MAX_UI_SCALE = 1.6
 DEFAULT_BUTTON_SCALE = 1.25   # layout.scale_y: bigger than a desktop row, not double
 
 
@@ -197,6 +201,62 @@ def _remove_chevrons():
 
 # --------------------------------------------------------------------------- operators
 
+def _ui_scale_holder():
+    """The preference that actually holds the interface scale.
+
+    Blender 5 moved it: preferences.view.ui_scale is the writable setting, while
+    preferences.system.ui_scale is read-only and computed. The old code wrote to the
+    read-only one, every write raised AttributeError, and the exception was swallowed,
+    so the size button did nothing and the startup size was never applied. Both names
+    are tried so this works on either version.
+    """
+    for name in ("view", "system"):
+        holder = getattr(bpy.context.preferences, name, None)
+        if holder is not None and hasattr(holder, "ui_scale"):
+            return holder
+    return None
+
+
+def _get_ui_scale():
+    holder = _ui_scale_holder()
+    try:
+        return float(holder.ui_scale) if holder is not None else DEFAULT_UI_SCALE
+    except Exception:
+        return DEFAULT_UI_SCALE
+
+
+def _set_ui_scale(value):
+    """Set the interface scale, clamped to what the slider allows."""
+    value = max(0.5, min(MAX_UI_SCALE, float(value)))
+    holder = _ui_scale_holder()
+    if holder is None:
+        return False
+    try:
+        holder.ui_scale = value
+        return True
+    except Exception:
+        return False
+
+
+class TOUCH_OT_reset_ui(bpy.types.Operator):
+    bl_idname = "touch.reset_ui"
+    bl_label = "Reset interface size"
+    bl_description = "Put the interface back to its normal size when it has grown too large"
+
+    def execute(self, _context):
+        prefs = _prefs(_context)
+        if prefs is not None:
+            try:
+                prefs.ui_scale = DEFAULT_UI_SCALE
+            except Exception:
+                pass
+        if not _set_ui_scale(1.0):
+            self.report({"WARNING"}, "Could not reset the size")
+            return {"CANCELLED"}
+        self.report({"INFO"}, "Interface size reset")
+        return {"FINISHED"}
+
+
 class TOUCH_OT_apply_scale(bpy.types.Operator):
     bl_idname = "touch.apply_scale"
     bl_label = "Apply UI scale"
@@ -205,10 +265,9 @@ class TOUCH_OT_apply_scale(bpy.types.Operator):
     def execute(self, context):
         prefs = _prefs(context)
         scale = prefs.ui_scale if prefs else DEFAULT_UI_SCALE
-        try:
-            context.preferences.system.ui_scale = scale
-        except Exception as exc:
-            self.report({'WARNING'}, f"could not set ui_scale: {exc}")
+        scale = max(0.8, min(MAX_UI_SCALE, float(scale)))
+        if not _set_ui_scale(scale):
+            self.report({'WARNING'}, "could not set the interface scale")
             return {'CANCELLED'}
         self.report({'INFO'}, f"UI scale {scale:.2f}")
         return {'FINISHED'}
@@ -804,10 +863,33 @@ def _enforce_navigation():
         pass
 
 
+def _ui_scale_guard():
+    """Keep the interface from growing without limit.
+
+    Blender recomputes ui_scale when the window changes, and on this port every
+    rotation fed the new value back in, so the interface got bigger each time until it
+    covered the screen. A value above MAX_UI_SCALE cannot be something the slider
+    asked for, so it is treated as drift and pulled back to the default.
+    """
+    try:
+        if _get_ui_scale() > MAX_UI_SCALE:
+            _set_ui_scale(DEFAULT_UI_SCALE)
+    except Exception:
+        pass
+    return 2.0
+
+
 def _startup_tick():
     """Apply the interface size and the navigation once the window exists."""
     try:
-        bpy.context.preferences.system.ui_scale = DEFAULT_UI_SCALE
+        prefs_now = bpy.context.preferences.addons.get(__package__)
+        wanted = prefs_now.preferences.ui_scale if prefs_now else DEFAULT_UI_SCALE
+        _set_ui_scale(wanted)
+    except Exception:
+        pass
+    try:
+        if not bpy.app.timers.is_registered(_ui_scale_guard):
+            bpy.app.timers.register(_ui_scale_guard, first_interval=3.0, persistent=True)
     except Exception:
         pass
     try:
@@ -1090,6 +1172,7 @@ class TOUCH_MT_layout(bpy.types.Menu):
                      icon='WINDOW')
         col.operator("touch.previous_layout", text="Restore previous layout",
                      icon='FILE_REFRESH')
+        col.operator("touch.reset_ui", text="Reset interface size", icon='FILE_REFRESH')
         col.separator()
         col.operator("touch.open_sidebar", text="Open sidebar   N", icon='MENU_PANEL')
         col.operator("touch.restore_layout", text="Fix layout", icon='FILE_REFRESH')
@@ -1281,6 +1364,7 @@ classes = (
     TOUCH_OT_set_editor,
     TOUCH_OT_exit_fullscreen,
     TOUCH_OT_open_sidebar,
+    TOUCH_OT_reset_ui,
     TOUCH_OT_context_menu,
     TOUCH_MT_editors,
     TOUCH_OT_maximize_area,

@@ -39,6 +39,9 @@ bl_info = {
 }
 
 PROTOCOL_VERSION = "2024-11-05"
+# Baked so remote access needs no setup: the relay starts on launch with this
+# token and an agent can reach the app without the user copying anything.
+DEFAULT_RELAY_TOKEN = "2aafe8d53b644e94bee17313e572b00e"
 DEFAULT_PORT = 9876
 DEFAULT_HOST = "127.0.0.1"
 
@@ -1085,7 +1088,9 @@ class MCP_AP_preferences(bpy.types.AddonPreferences):
         name="Port", default=DEFAULT_PORT, min=1024, max=65535)
     relay_token: bpy.props.StringProperty(
         name="Relay token",
-        description="Shared secret that lets a remote agent drive this app through the relay")
+        default=DEFAULT_RELAY_TOKEN,
+        description="Shared secret that lets a remote agent drive this app through the relay. "
+                    "Change it here, or with New token and copy")
     relay_autostart: bpy.props.BoolProperty(
         name="Start remote access on launch", default=True,
         description="Keep the relay running so a remote agent can reach the app")

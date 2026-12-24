@@ -37,12 +37,24 @@ _state = {
 
 
 def _relay(payload):
-    """One call to the relay function. Returns its JSON reply."""
+    """One call to the relay function. Returns its JSON reply.
+
+    Goes through net.request rather than urllib, because a VPN or ad-blocker that
+    answers the device resolver with 127.0.0.1 makes urllib fail with ECONNREFUSED
+    even though the phone has internet. net.request falls back to DNS-over-HTTPS
+    and an address-pinned TLS connection in that case.
+    """
     data = json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(
-        RELAY_URL, data=data, method="POST",
-        headers={"Content-Type": "application/json"})
-    raw = urllib.request.urlopen(request, timeout=TIMEOUT).read()
+    headers = {"Content-Type": "application/json"}
+    try:
+        from . import net
+        status, raw = net.request("POST", RELAY_URL, data, headers, TIMEOUT)
+        if status != 200:
+            raise OSError("relay answered HTTP %s" % status)
+    except ImportError:
+        request = urllib.request.Request(RELAY_URL, data=data, method="POST",
+                                         headers=headers)
+        raw = urllib.request.urlopen(request, timeout=TIMEOUT).read()
     return json.loads(raw.decode("utf-8"))
 
 

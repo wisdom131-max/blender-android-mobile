@@ -23,6 +23,11 @@ from urllib.parse import urlsplit
 
 PUBLIC_DNS = ("1.1.1.1", "8.8.8.8")
 
+# The local bridge, used by diagnose() to prove sockets work at all when every
+# remote connection fails. Defined here so this module needs no import from relay.
+BRIDGE_HOST = "127.0.0.1"
+BRIDGE_PORT = 9876
+
 # Port 443, so these still work where UDP/53 is blocked. The IP-literal endpoint is
 # first because it needs no lookup of its own, which is the point when the device
 # resolver is the thing that is broken.
@@ -214,3 +219,42 @@ def request(method, url, body=None, headers=None, timeout=30):
                           % (source, address, type(exc).__name__, exc))
 
     raise OSError("no route to %s: %s" % (host, "; ".join(errors) or "unresolved"))
+
+
+def diagnose(hosts=None, port=443, timeout=6.0):
+    """A short report of what the network actually does, as plain lines.
+
+    Written for a phone: each line stands alone, and no line needs a traceback to
+    be understood. Interface enumeration is deliberately absent, because Android
+    denies netlink sockets to ordinary apps and socket.if_nameindex() raises
+    PermissionError there, which says nothing about connectivity.
+    """
+    if hosts is None:
+        hosts = ("1.1.1.1", "8.8.8.8", "superagent-e15efe6b.base44.app",
+                 "raw.githubusercontent.com")
+    lines = []
+    for host in hosts:
+        try:
+            address = socket.gethostbyname(host)
+            lines.append("dns  %s -> %s" % (host, address))
+        except Exception as exc:
+            address = host
+            lines.append("dns  %s FAILED %s" % (host, type(exc).__name__))
+        try:
+            sock = socket.create_connection((address, port), timeout)
+            sock.close()
+            lines.append("tcp  %s:%s OK" % (address, port))
+        except Exception as exc:
+            lines.append("tcp  %s:%s %s" % (address, port, type(exc).__name__))
+
+    # The local bridge: proves sockets work at all when every remote one fails.
+    try:
+        sock = socket.create_connection((BRIDGE_HOST, BRIDGE_PORT), 3.0)
+        sock.close()
+        lines.append("bridge %s:%s OK" % (BRIDGE_HOST, BRIDGE_PORT))
+    except Exception as exc:
+        lines.append("bridge %s:%s %s" % (BRIDGE_HOST, BRIDGE_PORT, type(exc).__name__))
+
+    addresses, source = resolve("superagent-e15efe6b.base44.app")
+    lines.append("resolve via %s -> %s" % (source, ",".join(addresses) or "nothing"))
+    return lines

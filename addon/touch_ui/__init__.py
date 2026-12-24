@@ -129,21 +129,69 @@ def _header_classes():
 _chevron_headers = []
 
 
-def _install_chevrons():
-    for cls in _header_classes():
+# A draw handler installed on a Blender class survives this module being loaded
+# again, but the module-level flags below do not: a second load finds them reset and
+# appends every handler a second time. That is what put two MENU buttons in the
+# status bar. The record of what was installed therefore lives on the class, which
+# is shared, so a second install replaces its own handler instead of stacking one.
+_INSTALLED = "_touch_installed_draws"
+
+
+def _installed_map(owner):
+    registry = getattr(owner, _INSTALLED, None)
+    if registry is None:
+        registry = {}
         try:
-            cls.append(_draw_chevrons)
-            _chevron_headers.append(cls)
+            setattr(owner, _INSTALLED, registry)
+        except Exception:
+            return None
+    return registry
+
+
+def _append_once(owner, function, key):
+    """Append a draw callback to a Blender class exactly once, across reloads."""
+    if owner is None or not hasattr(owner, "append"):
+        return False
+    registry = _installed_map(owner)
+    if registry is None:
+        return False
+    previous = registry.get(key)
+    if previous is not None and previous is not function:
+        try:
+            owner.remove(previous)
         except Exception:
             pass
+    try:
+        owner.append(function)
+    except Exception:
+        return False
+    registry[key] = function
+    return True
+
+
+def _detach(owner, key):
+    if owner is None:
+        return
+    registry = getattr(owner, _INSTALLED, None)
+    if not registry:
+        return
+    previous = registry.pop(key, None)
+    if previous is None:
+        return
+    try:
+        owner.remove(previous)
+    except Exception:
+        pass
+
+
+def _install_chevrons():
+    for cls in _header_classes():
+        _append_once(cls, _draw_chevrons, "chevrons")
 
 
 def _remove_chevrons():
-    for cls in _chevron_headers:
-        try:
-            cls.remove(_draw_chevrons)
-        except Exception:
-            pass
+    for cls in _header_classes():
+        _detach(cls, "chevrons")
     _chevron_headers.clear()
 
 
@@ -596,35 +644,22 @@ def _install_addons_menu():
     so a membership test raises. Track the install ourselves instead.
     """
     global _addons_menu_installed
-    header = getattr(bpy.types, "VIEW3D_HT_header", None)
-    if header is None or _addons_menu_installed:
-        return
     installed = False
-    for owner, fn in ((header, _draw_addons_button),
-                      (getattr(bpy.types, "VIEW3D_MT_editor_menus", None), _draw_addons_menubar)):
-        if owner is None:
-            continue
-        try:
-            owner.append(fn)
+    for owner, fn, key in (
+            (getattr(bpy.types, "VIEW3D_HT_header", None), _draw_addons_button, "addons_button"),
+            (getattr(bpy.types, "VIEW3D_MT_editor_menus", None), _draw_addons_menubar,
+             "addons_menubar")):
+        if _append_once(owner, fn, key):
             installed = True
-        except Exception:
-            pass
     _addons_menu_installed = installed
 
 
 def _remove_addons_menu():
     global _addons_menu_installed
-    header = getattr(bpy.types, "VIEW3D_HT_header", None)
-    if header is None:
-        return
-    for owner, fn in ((header, _draw_addons_button),
-                      (getattr(bpy.types, "VIEW3D_MT_editor_menus", None), _draw_addons_menubar)):
-        if owner is None:
-            continue
-        try:
-            owner.remove(fn)
-        except Exception:
-            pass
+    for owner, key in (
+            (getattr(bpy.types, "VIEW3D_HT_header", None), "addons_button"),
+            (getattr(bpy.types, "VIEW3D_MT_editor_menus", None), "addons_menubar")):
+        _detach(owner, key)
     _addons_menu_installed = False
 
 
@@ -1009,26 +1044,13 @@ _statusbar_owner = None
 
 def _install_statusbar_menu():
     global _statusbar_owner
-    if _statusbar_owner is not None:
-        return
     cls = getattr(bpy.types, "STATUSBAR_HT_header", None)
-    if cls is None or not hasattr(cls, "append"):
-        return
-    try:
-        cls.append(_draw_statusbar_menu)
-        _statusbar_owner = cls
-    except Exception:
-        _statusbar_owner = None
+    _statusbar_owner = cls if _append_once(cls, _draw_statusbar_menu, "statusbar_menu") else None
 
 
 def _remove_statusbar_menu():
     global _statusbar_owner
-    if _statusbar_owner is None:
-        return
-    try:
-        _statusbar_owner.remove(_draw_statusbar_menu)
-    except Exception:
-        pass
+    _detach(getattr(bpy.types, "STATUSBAR_HT_header", None), "statusbar_menu")
     _statusbar_owner = None
 
 

@@ -929,3 +929,31 @@ it raised NameError. net.py now owns BRIDGE_HOST/BRIDGE_PORT and needs no import
 ConnectionRefusedError when the bridge is not started, and the resolve line shows the route taken.
 
 **Files:** addon/mcp_bridge/net.py, addon/mcp_bridge/__init__.py.
+
+### 2026-12-24 14:30 WAT — the internet fix: use the transport Extensions already use
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**The owner's lead solved it.** The Extensions page downloads fine on the same phone while every
+fetch of ours was refused. Reading Blender's own downloader explains why: `_bpy_internal/http/
+downloader.py` imports **requests** (with urllib3 retries and cattrs) and runs it in a subprocess. It
+does not use urllib at all. requests carries its own certifi bundle, so it also sidesteps the broken
+Android trust store. Our code used urllib/http.client, which is the path that gets refused.
+
+**Fixed:** `net.request()` now tries a shared `requests.Session` FIRST and only falls back to the
+direct socket and address-pinned TLS paths if that raises. `net.download()` streams through the same
+session. Every outbound call in the app was then routed through it: the two urllib fetches in
+`mcp_bridge/__init__.py` (`_http_json` for Poly Haven, `_http_download` for asset files) now call
+`net.request`/`net.download` via `_net_module()`, which works whether the add-on is loaded as a
+package or standalone. relay.py already went through net.
+
+**Audited every network primitive in the app:** the only remaining socket users are the loopback
+server in mcp_bridge, the stdio clients that connect to 127.0.0.1:9876, and ci/enable_addons.py (the
+paste bootstrap, superseded by the offline paste). No other outbound HTTP exists.
+
+**Verified** in Blender 5.0.1: transport reports requests; Poly Haven returns 522 assets; a 223,646
+byte file downloads; and the relay chain ran end to end through requests (initialize returned
+serverInfo, blender_add created ViaRequests, served 2, no error).
+
+**Files:** addon/mcp_bridge/net.py, addon/mcp_bridge/__init__.py.

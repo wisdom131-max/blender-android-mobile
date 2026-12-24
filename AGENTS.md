@@ -801,3 +801,34 @@ gain relay_token and relay_autostart; the relay starts from a 6s timer after the
 remote agent is served with no tap once a token exists.
 
 **Files:** addon/mcp_bridge/relay.py (new), addon/mcp_bridge/__init__.py, functions/blenderRelay.ts.
+
+### 2026-12-24 09:40 WAT — ROOT CAUSE of every add-on being OFF: addon_utils cannot list the APK scripts tree (run #70)
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**Evidence (owner's console, addons.log on the device):** all nine add-ons, every launch:
+`touch_ui: operator raised RuntimeError: Error: Add-on not loaded: "touch_ui", cause: No module
+named 'touch_ui' | touch_ui=OFF`. The files ARE in the APK (run #68 log: "add-on installed: X" x9).
+
+**Cause:** add-ons are copied to `$SRC/scripts/addons/<name>/__init__.py` and do ship. On Android the
+scripts tree is served from the APK, where opening a known path works but listing a directory does
+not. `addon_utils.modules()` only ever LISTS `script_paths("addons")`, so it saw zero add-ons and
+every enable reported "No module named". This is why nothing I shipped worked: not the MENU, not the
+Add-ons menu, not Sculta/Motion FX, not the navigation. One cause, every symptom.
+
+**Fix:** `ci/blender_android_boot.py` gains `_addon_search_dirs()` (derives `scripts/addons` from the
+boot script's own location, then falls back to script_paths) and `_enable_by_path()` (importlib loads
+`<dir>/<name>/__init__.py` directly and calls register(), never listing). `_enable_all` now tries
+addon_utils, then by-path, then the operator, and logs which route worked plus whether the addons dir
+could be listed at all. It also creates the preferences entry, because several add-ons read
+`preferences.addons[__package__].preferences` while registering.
+
+**Verified** in real Blender 5.0.1 with addon_utils deliberately unable to see the add-ons:
+`touch_ui: loaded by path | touch_ui=on`, `mcp_bridge=on`, and `bpy.ops.touch.set_editor` /
+`bpy.ops.mcp.start` live afterwards.
+
+**No-rebuild repair:** `ci/enable_addons.py` does the same from a running session, so a broken install
+can be fixed by one paste without waiting for an APK. Verified: enabled 2/2 present, ops live.
+
+**Files:** ci/blender_android_boot.py, ci/enable_addons.py (new).

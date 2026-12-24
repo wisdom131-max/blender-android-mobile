@@ -886,3 +886,24 @@ module's, so no handler is left pointing at an unregistered module.
 loads each add-on, so `on <name>` prints once instead of twice.
 
 **Files:** addon/touch_ui/__init__.py.
+
+### 2026-12-24 09:50 WAT — fullscreen/layout shortcuts in the menus
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* stay identical.
+
+**Request:** the owner wanted the shortcuts that leave a fullscreen area available from the menus.
+
+**Built:** `TOUCH_MT_layout` ("Layout and fullscreen"), reachable from the status-bar MENU and from
+the viewport Add-ons menu, because someone looking for the exit opens whichever menu is nearest. It
+offers Exit fullscreen (Ctrl+Space), Maximise this area (Ctrl+Space), Restore previous layout
+(`screen.back_to_previous`), Open sidebar (N) and Fix layout. Two new operators back it:
+`touch.maximize_area` and `touch.previous_layout`, both overriding window+screen+area from the
+status bar context. Shortcut keys are printed in the labels on purpose so the key is learned while
+the menu is open, and Back to 3D View now shows Shift+F5.
+
+**Icons:** only names already drawn elsewhere in this add-on are used (WINDOW, FILE_REFRESH,
+MENU_PANEL, VIEW3D), because an invalid icon raises inside draw() and the whole menu silently fails
+to open.
+
+**Files:** addon/touch_ui/__init__.py.

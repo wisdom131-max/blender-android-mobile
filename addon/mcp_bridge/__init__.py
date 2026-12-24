@@ -659,22 +659,35 @@ def _t_search_manual(query, limit=15):
     return {"query": query, "count": len(hits), "hits": hits}
 
 
+def _net_module():
+    """The shared transport module, however this add-on happened to be loaded."""
+    try:
+        from . import net
+        return net
+    except ImportError:
+        import net
+        return net
+
+
 def _http_json(url, timeout=30):
-    import urllib.request
-    req = urllib.request.Request(url, headers={"User-Agent": "blender-mcp-bridge/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    """Fetch JSON through net.request, which prefers the requests transport.
+
+    A bare urllib call is refused on the Android build while Blender's own
+    extension downloads succeed, so every fetch in this add-on goes through the
+    one transport that is known to work there.
+    """
+    net = _net_module()
+    status, payload = net.request("GET", url,
+                                  headers={"User-Agent": "blender-mcp-bridge/1.0"},
+                                  timeout=timeout)
+    if status != 200:
+        raise OSError("HTTP %s for %s" % (status, url))
+    return json.loads(payload.decode("utf-8"))
 
 
 def _http_download(url, dest, timeout=180):
-    import urllib.request
-    folder = os.path.dirname(dest)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "blender-mcp-bridge/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest, "wb") as fh:
-        shutil.copyfileobj(resp, fh)
-    return dest
+    """Save a URL to disk through the same transport as _http_json."""
+    return _net_module().download(url, dest, timeout=timeout)
 
 
 def _t_asset_search(query, limit=10, kind="models"):

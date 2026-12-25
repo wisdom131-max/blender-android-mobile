@@ -1127,3 +1127,27 @@ existing control safe and self-correcting.
 the correction logged; preference range 0.8-1.25 default 0.85; MAX_UI_SCALE 1.25.
 
 **Files:** ci/blender_android_boot.py, addon/touch_ui/__init__.py.
+
+### 2026-12-25 07:15 WAT — last outstanding add-on bug: the Mocap panel could not draw
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* identical.
+
+**Audit of the seven bugs from the Dec 21 add-on audit, against current code:** ae_pack already
+handles the 5.x compositor (`compositing_node_group`, with `node_tree` kept only as an older-version
+fallback) and routes F-curves through `_channelbags`; sculta_bridge calls `sculta lint`, not
+`inspect`; perf_governor measures real frame time from a redraw handler rather than its own 1s timer;
+import_hub tests `'FINISHED' in bpy.ops...` instead of the truthiness of the returned set. Those four
+were already fixed.
+
+**The one still broken: mocap_pack.** `MOCAP_PT_panel.draw()` read `context.scene.clip`, and
+`Scene.clip` does not exist in 5.x, so the read raised AttributeError inside draw() and the Mocap
+panel failed to render every time it was opened. Verified in Blender 5.0.1: `hasattr(scene, "clip")`
+is False and reading it raises, while `active_clip` exists. Fixed to
+`getattr(context.scene, "active_clip", None)`, which the existing `if clip:` guard already handles and
+which stays correct on older versions. Swept the tree for any other `scene.clip`: none left.
+
+**Verified:** all nine add-ons import and register, and all nine `_PT_panel` classes exist including
+MOCAP_PT_panel.
+
+**Files:** addon/mocap_pack/__init__.py.

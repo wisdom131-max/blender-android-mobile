@@ -1186,3 +1186,36 @@ never overwritten. The add-on still registers on a build without the property, s
 cannot break an older Blender.
 
 **Files:** ci/blender_android_boot.py, addon/touch_ui/__init__.py.
+
+### 2026-12-25 08:10 WAT — adaptive chrome scale for any phone, and the Install Light error
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* identical.
+
+**The owner's device is a Tecno Pop 9, a phone, not a tablet**, and asked for the scale fix to adapt
+to any phone the way Prisma 3D does, not to be tuned for one screen.
+
+**Adaptive Menu Scale.** `_adaptive_menu_scale()` derives it from the device's own density
+(`ro.sf.lcd_density` read from /system, /vendor, /system/system or /default build.prop) instead of
+using one number. The arithmetic: Blender's widget unit at the 160 dpi this port assumes is
+18 * (160/72) + 2 = 42 px; on a screen whose real density is D that 42 px is only 42 * 160 / D dp, so
+a 320 dpi phone gets a 21 dp widget unit, about half what a finger needs. The multiplier is whatever
+brings it back to TARGET_CHROME_DP (40 dp), clamped to 0.8. Measured: 160 dpi tablet 1.00 (no change,
+correct because its chrome is already large in dp), 240 dpi 1.43, 320 dpi phone (this device) 1.80,
+480 dpi 1.80, unreadable density falls back to the 0.5 default. It is applied only when the value is
+still 0, so a chosen setting is never overwritten.
+
+**Install Light errored.** Reproduced headless: `preferences.studiolight_install` computes
+`user_resource('DATAFILES', 'studiolights/<type>', create=True)` and reports "Failed to create" when
+that returns None, and later `shutil.copy` raises FileNotFoundError. With the folder present the same
+call returns FINISHED and the file lands in `datafiles/studiolights/matcap`. So the button was never
+the bug: the destination folder could not be created. `_ensure_user_dirs()` now creates and
+write-probes studiolights/matcap, studiolights/world, studiolights/studio, assets, CONFIG and
+scripts/addons at startup and logs which are writable, so a path problem is named in the log instead
+of surfacing as a traceback from inside Blender's operator. CONFIG takes no path argument, which used
+to raise TypeError and show up as a failed directory.
+
+**Verified** in Blender 5.0.1: a 1x1 PNG installs as a matcap and returns FINISHED once the folder
+exists; all six directories report ok after the pass.
+
+**Files:** ci/blender_android_boot.py.

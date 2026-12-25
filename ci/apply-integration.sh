@@ -717,6 +717,9 @@ python3 "$HERE/patch-touch-orbit.py" "$SRC"
 
 # Landscape only: a portrait window reflows every panel into an unusable column.
 python3 "$HERE/patch-orientation.py" "$SRC"
+# Install Light reported "Unable to copy '': Is a directory" when the file browser
+# sat on a folder; this skips entries that are not real files.
+python3 "$HERE/patch-studiolight.py" "$SRC"
 
 # Prisma3D navigation, scroll gesture and the render wake service. Runs last so the
 # add-on it edits already carries the earlier patches.

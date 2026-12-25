@@ -890,8 +890,16 @@ def _startup_tick():
     """Apply the interface size and the navigation once the window exists."""
     try:
         prefs_now = bpy.context.preferences.addons.get(__package__)
-        wanted = prefs_now.preferences.ui_scale if prefs_now else DEFAULT_UI_SCALE
-        _set_ui_scale(wanted)
+        current = _get_ui_scale()
+        # The preference panel is the source of truth. This used to force the add-on's own
+        # default over whatever was saved on every launch, which is why a size chosen in
+        # Blender's own Resolution Scale came back bigger after a restart. Now only an
+        # out-of-band value is corrected, and the add-on's field follows what is saved.
+        # Only the high end is drift: a small size is a choice someone made.
+        if not (0.5 <= current <= MAX_UI_SCALE):
+            _set_ui_scale(prefs_now.preferences.ui_scale if prefs_now else DEFAULT_UI_SCALE)
+        elif prefs_now is not None:
+            prefs_now.preferences.ui_scale = round(current, 2)
     except Exception:
         pass
     try:

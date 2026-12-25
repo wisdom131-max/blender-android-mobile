@@ -585,6 +585,7 @@ def register():
     _clamp_ui_scale()
     _ensure_menu_scale()
     _ensure_user_dirs()
+    _ensure_render_divisor()
     bpy.app.timers.register(_enable_all, first_interval=1.5)
     bpy.app.timers.register(_restore_tick, first_interval=3.0)
     bpy.app.timers.register(_autosave_tick, first_interval=AUTOSAVE_SECONDS, persistent=True)
@@ -616,6 +617,35 @@ def _clamp_ui_scale():
         holder.ui_scale = 1.0
         _log("ui scale %.2f was outside %.2f-%.2f, reset to 1.00"
              % (current, UI_SCALE_MIN, UI_SCALE_MAX))
+    except Exception:
+        pass
+
+
+def _ensure_render_divisor():
+    """Keep the interface sharp unless the phone genuinely cannot afford it.
+
+    The render divisor scales the whole window: 2 means Blender draws at half
+    resolution and the surface upscales it, which is why the interface looked blurry.
+    It defaults to 2 on any device the port calls low-memory, which is almost every
+    phone. Writing 1 once makes the display native-sharp; the performance governor can
+    still lower it later, and this never overwrites a choice already recorded.
+    """
+    import os
+    try:
+        home = os.environ.get("HOME") or os.path.expanduser("~")
+        path = os.path.join(home, ".config", "blender", "renderdiv")
+        if os.path.exists(path):
+            return
+        # Under 3 GB there is no headroom for a full-resolution surface.
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        total_gb = (pages * page_size) / (1024.0 ** 3)
+        if total_gb < 3.0:
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("1")
+        _log("render divisor set to 1 (%.1f GB RAM): native sharpness" % total_gb)
     except Exception:
         pass
 

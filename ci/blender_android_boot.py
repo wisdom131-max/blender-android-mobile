@@ -451,9 +451,40 @@ def register():
     except Exception:
         _log("ca bundle: early install failed: "
              + traceback.format_exc().strip().splitlines()[-1])
+    _clamp_ui_scale()
     bpy.app.timers.register(_enable_all, first_interval=1.5)
     bpy.app.timers.register(_restore_tick, first_interval=3.0)
     bpy.app.timers.register(_autosave_tick, first_interval=AUTOSAVE_SECONDS, persistent=True)
+
+
+# The interface scale is saved in userpref and restored on every launch, so one stray
+# drag on a scale slider came back as a huge interface on the next start and had to be
+# fought again each time. These are the bounds the app will accept from saved settings.
+UI_SCALE_MIN = 0.75
+UI_SCALE_MAX = 1.25
+
+
+def _clamp_ui_scale():
+    """Correct a saved interface scale before the first frame is drawn.
+
+    Done at startup rather than on a timer, because a timer runs after the first paint
+    and the point is that the app should never open wrong in the first place.
+    preferences.view is the writable one; preferences.system.ui_scale is read-only in
+    5.x and silently rejects writes.
+    """
+    try:
+        holder = bpy.context.preferences.view
+        current = float(holder.ui_scale)
+    except Exception:
+        return
+    if UI_SCALE_MIN <= current <= UI_SCALE_MAX:
+        return
+    try:
+        holder.ui_scale = 1.0
+        _log("ui scale %.2f was outside %.2f-%.2f, reset to 1.00"
+             % (current, UI_SCALE_MIN, UI_SCALE_MAX))
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

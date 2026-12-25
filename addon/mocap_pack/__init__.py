@@ -214,7 +214,9 @@ class MOCAP_PT_panel(bpy.types.Panel):
         touch = context.preferences.addons.get("touch_ui")
         scale = touch.preferences.button_scale if touch else 1.55
         layout = self.layout
-        clip = context.scene.clip
+        # Scene.clip does not exist in 5.x; the property is active_clip. Reading the old
+        # name raised inside draw(), so this panel failed to render every time.
+        clip = getattr(context.scene, "active_clip", None)
 
         col = layout.column(align=True)
         col.scale_y = scale

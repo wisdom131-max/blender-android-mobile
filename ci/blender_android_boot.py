@@ -295,12 +295,81 @@ def _enable_by_path(name, directories):
     return False
 
 
+# The files each add-on ships beyond its __init__.py. Everything except mcp_bridge is a
+# single module, and this list is explicit rather than read from disk because the APK
+# scripts tree may refuse to be listed, which is the reason for all of this.
+_ADDON_FILES = {
+    "mcp_bridge": ("__init__.py", "blender_mcp_stdio.py", "net.py", "relay.py"),
+}
+
+
+def _mirror_addons(directories):
+    """Copy the shipped add-ons into a directory Blender can actually list.
+
+    Loading them by path got them running, but Blender's Add-ons preferences panel
+    asks addon_utils for the modules it can enumerate, and the APK-backed scripts tree
+    cannot be enumerated, so every add-on showed there as missing. Mirroring them into
+    the writable user scripts directory makes them ordinary add-ons: listed, enabled,
+    with their preferences, and nothing special needed.
+    """
+    import shutil
+
+    try:
+        target = bpy.utils.user_resource("SCRIPTS", path="addons", create=True)
+    except Exception:
+        return None
+    if not target:
+        return None
+
+    copied = 0
+    for name in ADDONS:
+        wanted = _ADDON_FILES.get(name, ("__init__.py",))
+        for directory in directories:
+            source = os.path.join(directory, name)
+            if not os.path.exists(os.path.join(source, "__init__.py")):
+                continue
+            destination = os.path.join(target, name)
+            current = os.path.join(destination, "__init__.py")
+            try:
+                unchanged = (os.path.exists(current) and
+                             os.path.getsize(current) ==
+                             os.path.getsize(os.path.join(source, "__init__.py")))
+            except Exception:
+                unchanged = False
+            if unchanged:
+                break
+            try:
+                os.makedirs(destination, exist_ok=True)
+                for filename in wanted:
+                    origin = os.path.join(source, filename)
+                    if os.path.exists(origin):
+                        shutil.copyfile(origin, os.path.join(destination, filename))
+                copied += 1
+            except Exception:
+                pass
+            break
+    return target, copied
+
+
 def _enable_all():
     import addon_utils
     bundle = _wire_network()
 
     directories = _addon_search_dirs()
     report = []
+    # Put them where Blender can list them first: that is what makes the Add-ons
+    # preferences panel show them instead of calling them missing.
+    try:
+        mirrored = _mirror_addons(directories)
+        if mirrored is not None:
+            target, copied = mirrored
+            report.append("addons mirrored to %s (%d updated)" % (target, copied))
+            try:
+                addon_utils.modules(refresh=True)
+            except Exception:
+                pass
+    except Exception:
+        report.append("addons mirror failed")
     # Say which directory was used and whether it can be listed at all. The listing
     # is the whole reason the old path failed, so its result belongs in the log.
     for directory in directories:

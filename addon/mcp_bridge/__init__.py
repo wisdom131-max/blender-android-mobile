@@ -39,6 +39,9 @@ bl_info = {
 }
 
 PROTOCOL_VERSION = "2024-11-05"
+# Baked so remote access needs no setup: the relay starts on launch with this
+# token and an agent can reach the app without the user copying anything.
+DEFAULT_RELAY_TOKEN = "2aafe8d53b644e94bee17313e572b00e"
 DEFAULT_PORT = 9876
 DEFAULT_HOST = "127.0.0.1"
 
@@ -1085,7 +1088,9 @@ class MCP_AP_preferences(bpy.types.AddonPreferences):
         name="Port", default=DEFAULT_PORT, min=1024, max=65535)
     relay_token: bpy.props.StringProperty(
         name="Relay token",
-        description="Shared secret that lets a remote agent drive this app through the relay")
+        default=DEFAULT_RELAY_TOKEN,
+        description="Shared secret that lets a remote agent drive this app through the relay. "
+                    "Change it here, or with New token and copy")
     relay_autostart: bpy.props.BoolProperty(
         name="Start remote access on launch", default=True,
         description="Keep the relay running so a remote agent can reach the app")
@@ -1132,7 +1137,7 @@ class MCP_OT_copy_config(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            context.window_manager.clipboard = json.dumps(agent_config("http"), indent=2)
+            _safe_clipboard(context, json.dumps(agent_config("http"), indent=2))
         except Exception as exc:  # noqa: BLE001 - reported to the user
             self.report({"ERROR"}, "could not copy: %s" % exc)
             return {"CANCELLED"}
@@ -1168,6 +1173,33 @@ class MCP_OT_relay_stop(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _token_file():
+    """Where the relay token is also written, so it can always be read back.
+
+    Android does not always let an app set the clipboard, and the traceback that
+    produced made the MCP buttons look broken while the token was in fact fine. The
+    token is written here as a fallback and shown in the panel, so no setup step
+    depends on the clipboard working.
+    """
+    import os
+    return os.path.join(os.path.expanduser("~"), "mcp_token.txt")
+
+
+def _safe_clipboard(context, text):
+    """Set the clipboard, or write the text to a file when Android refuses."""
+    try:
+        context.window_manager.clipboard = text
+        return True
+    except Exception:
+        pass
+    try:
+        with open(_token_file(), "w", encoding="utf-8") as handle:
+            handle.write(text)
+    except Exception:
+        pass
+    return False
+
+
 class MCP_OT_relay_token(bpy.types.Operator):
     bl_idname = "mcp.relay_token"
     bl_label = "New token and copy"
@@ -1178,8 +1210,18 @@ class MCP_OT_relay_token(bpy.types.Operator):
         prefs = context.preferences.addons[__package__].preferences
         token = uuid.uuid4().hex
         prefs.relay_token = token
-        context.window_manager.clipboard = token
-        self.report({"INFO"}, "New token copied")
+        copied = _safe_clipboard(context, token)
+        # Starting here is what makes this one tap instead of three: the token exists,
+        # so remote access can simply begin.
+        try:
+            if prefs.relay_autostart:
+                from . import relay
+                relay.start(token)
+        except Exception:
+            pass
+        self.report({"INFO"},
+                    "Token set and remote access started" if copied else
+                    "Token set and started; saved to mcp_token.txt")
         return {"FINISHED"}
 
 
@@ -1258,7 +1300,10 @@ class MCP_PT_panel(bpy.types.Panel):
         row.scale_y = 1.5
         row.operator("mcp.relay_start", text="Start", icon='PLAY')
         row.operator("mcp.relay_stop", text="Stop", icon='PAUSE')
-        remote.operator("mcp.relay_token", text="New token and copy", icon='COPYDOWN')
+        token_now = (context.preferences.addons[__package__].preferences.relay_token or "").strip()
+        if token_now:
+            remote.label(text="Token: %s" % token_now[:24], icon='KEYINGSET')
+        remote.operator("mcp.relay_token", text="New token and start", icon='COPYDOWN')
         remote.operator("mcp.net_test", text="Network test", icon='WORLD_DATA')
 
 

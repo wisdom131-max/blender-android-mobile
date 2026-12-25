@@ -1278,3 +1278,37 @@ to the relay is the correct shape; what was wrong was the setup friction, not th
 writes the token file instead of raising when the clipboard is denied.
 
 **Files:** addon/mcp_bridge/__init__.py, ci/blender_android_boot.py.
+
+### 2026-12-25 15:30 WAT — why the app came back bigger after leaving it, and after restore-last-project
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* identical.
+
+**Two causes, both found rather than guessed.**
+
+1. **Load UI.** A .blend carries its own interface settings, and with "Load UI" enabled Blender
+   applies them when the file is opened. This port restores the autosave session on every launch, so
+   the app came back with the sizes of whenever that file was written, overriding a preference that
+   had been saved correctly. The standard Blender answer to this exact complaint is to turn Load UI
+   off (Preferences > Save & Load > Blend Files), which is what `_ensure_load_ui()` now does at
+   startup, before the restore timer can open the session.
+
+2. **Our own startup override.** `_startup_tick()` did `_set_ui_scale(prefs.ui_scale)` on every
+   launch, forcing the add-on's default over whatever was saved in Blender's own Resolution Scale. So
+   a size chosen in the preference panel was replaced at the next start. It now leaves any value in
+   0.5..MAX_UI_SCALE alone, corrects only runaway growth, and copies the live value back into the
+   add-on's field so the two controls agree.
+
+**A flaw the test caught:** the first version of that band was 0.75..1.25, which treated a
+deliberately small 0.70 as drift and reset it to 0.85. A small size is a choice, not drift; only the
+high end is a runaway. Band is now 0.5..1.25 in both the startup tick and `_clamp_ui_scale`.
+
+**Research the owner asked for.** Phone ports solve interface scale in two layers: the
+chrome-only multiplier (Wanderson-Magalhaes `screen_menu_scale.cc`, already in this fork), and the
+standard Blender advice for settings that do not stick, which is the Load UI checkbox. Both are now
+applied.
+
+**Verified** in Blender 5.0.1: saved 0.70 kept, 1.0 kept, 1.25 kept, 2.6 corrected to 0.85; boot clamp
+keeps 0.70 and corrects 3.2 to 1.0; `use_load_ui` is False after the startup pass.
+
+**Files:** ci/blender_android_boot.py, addon/touch_ui/__init__.py.

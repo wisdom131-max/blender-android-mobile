@@ -1219,3 +1219,33 @@ to raise TypeError and show up as a failed directory.
 exists; all six directories report ok after the pass.
 
 **Files:** ci/blender_android_boot.py.
+
+### 2026-12-25 10:50 WAT — Install Light: "Unable to copy '': Is a directory"
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* identical.
+
+**The owner sent the actual error text:** `Unable to copy '': [Errno 21] Is a directory:
+'/data/user/0/org.blender.blender.fullfast/files/autosave/'`.
+
+**Source found, not guessed.** The fork's 5.3 `scripts/startup/bl_operators/userpref.py` in
+`PREFERENCES_OT_studiolight_install.execute` does
+`shutil.copy(os.path.join(self.directory, e.name), path_studiolights)` and formats failures as
+`rpt_("Unable to copy {!r}: {:s}")`. When the file browser is sitting on a folder it hands back an
+entry with an empty name, so the join yields the directory itself and the copy opens a directory.
+Reproduced headless with `files=[{"name": ""}]`: `IsADirectoryError: [Errno 21] Is a directory`.
+The folder in the report is `~/autosave`, this port's session autosave, so the browser had been left
+there by the session restore. Nothing was wrong with the Lights page itself.
+
+**Fix:** `ci/patch-studiolight.py` (wired into apply-integration.sh after patch-orientation.py) skips
+entries with an empty name or that are not `os.path.isfile`, and replaces the silent
+`if installed == 0: return {'CANCELLED'}` with a warning that says to pick a .hdr/.exr/.png/.jpg file
+rather than the folder. It re-reads the file and exits non-zero if the anchors are missing or the
+change did not land, so it cannot silently no-op the way the orientation patch once did.
+
+**Verified:** applied to a copy of the real 5.3 userpref.py (compiles, idempotent on a second run);
+and end to end by temporarily applying the same guard to the local 5.0 operator, where an empty name
+previously raised IsADirectoryError and afterwards installed without raising, while a real PNG still
+installed normally. Local Blender restored afterwards.
+
+**Files:** ci/patch-studiolight.py, ci/apply-integration.sh.

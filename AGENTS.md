@@ -1049,3 +1049,38 @@ feeding the drift.
 clamps to 1.6, startup tick pulls 2.9 -> 0.85 and registers the guard timer.
 
 **Files:** ci/patch-orientation.py, ci/apply-integration.sh, addon/touch_ui/__init__.py.
+
+### 2026-12-25 03:10 WAT — touch landing on the wrong control, and add-ons shown as missing in Preferences
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* identical.
+
+**Bug 1: tapping A activated B.** Confirmed by reading the code. `ghost_android_scale_input()`
+divides every touch coordinate by `GHOST_android_render_scale_divisor()`, and the same value also
+divides the reported window size. Upstream caches it with `static const`, but our patch in
+`apply-integration.sh` replaced it with a version that re-read the env var, the renderdiv file and the
+system property **on every call**, deliberately, so quality could change without a rebuild.
+`perf_governor`'s 1-second timer calls `_write_divisor()`, which writes that file AND sets
+`os.environ["BLENDER_ANDROID_RENDERDIV"]`; setenv makes the very next getenv see the new value. From
+then on incoming touches were divided by the new number while the interface stayed laid out with the
+old one, so taps landed further from the top-left corner the further you touched. The add-on's own
+docstring already claimed "a divisor change takes effect on the next launch", which was true before
+the patch made it live.
+
+Fix: the divisor is a `static const` again, computed once per process, so input and layout share one
+space for the whole session and a change applies next launch, exactly as documented.
+
+**Bug 2: Preferences showed every add-on as missing.** Loading by path (38faf17) got them running but
+bypassed addon_utils, and Blender's Add-ons preferences panel asks addon_utils for the modules it can
+enumerate. The APK-backed scripts tree cannot be enumerated, so the panel called them missing. Fix:
+`_mirror_addons()` copies each shipped add-on into the writable user scripts directory
+(`bpy.utils.user_resource("SCRIPTS", path="addons")`) before enabling, copying only when the size
+differs so it does not rewrite every launch. `_ADDON_FILES` lists the extras mcp_bridge ships
+(blender_mcp_stdio.py, net.py, relay.py); every other add-on is a single module.
+
+**Verified** in Blender 5.0.1 with a staged add-on tree: mirror copies touch_ui and all four mcp_bridge
+files, `addon_utils.modules()` then LISTS both, a second run copies 0, `_enable_all` reports
+`touch_ui=on | mcp_bridge=on` with no by-path fallback, both ops live, and both appear in
+`preferences.addons`. By-path loading stays as a fallback only.
+
+**Files:** ci/apply-integration.sh, ci/blender_android_boot.py.

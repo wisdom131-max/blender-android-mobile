@@ -77,44 +77,55 @@ if "BLENDER_ANDROID_RENDERDIV" in s:
     raise SystemExit(0)
 new_fn = '''inline uint32_t GHOST_android_render_scale_divisor()
 {
-  /* Read on every call so the UI can change quality without a rebuild.
-   * Order: environment, then a file the add-on writes, then the system
-   * property, then the low-memory default. */
-  {
-    const char *env = getenv("BLENDER_ANDROID_RENDERDIV");
-    if (env && env[0] != '\\0') {
-      const int v = atoi(env);
-      if (v >= 1 && v <= 4) {
-        return uint32_t(v);
-      }
-    }
-  }
-  {
-    const char *home = getenv("HOME");
-    if (home && home[0] != '\\0') {
-      char path[512];
-      snprintf(path, sizeof(path), "%s/.config/blender/renderdiv", home);
-      FILE *fp = fopen(path, "r");
-      if (fp) {
-        int v = 0;
-        if (fscanf(fp, "%d", &v) == 1 && v >= 1 && v <= 4) {
-          fclose(fp);
+  /* Computed once per process, then frozen.
+   *
+   * This value scales BOTH the reported window size and every touch coordinate
+   * (ghost_android_scale_input divides by it). It used to be re-read on every call so
+   * the add-on could change quality without a rebuild, but changing it mid-session
+   * rescaled incoming touches while the interface stayed laid out as drawn, so taps
+   * landed on the wrong control: touch A, and B activates. Caching it keeps input and
+   * layout in the same space for the whole session; a change applies next launch.
+   *
+   * Order: environment, then a file the add-on writes, then the system property,
+   * then the low-memory default. */
+  static const uint32_t divisor = []() -> uint32_t {
+    {
+      const char *env = getenv("BLENDER_ANDROID_RENDERDIV");
+      if (env && env[0] != '\\0') {
+        const int v = atoi(env);
+        if (v >= 1 && v <= 4) {
           return uint32_t(v);
         }
-        fclose(fp);
       }
     }
-  }
-  {
-    char value[PROP_VALUE_MAX] = {};
-    if (__system_property_get("debug.blender.renderdiv", value) > 0 && value[0] != '\\0') {
-      const int v = atoi(value);
-      if (v >= 1 && v <= 4) {
-        return uint32_t(v);
+    {
+      const char *home = getenv("HOME");
+      if (home && home[0] != '\\0') {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/.config/blender/renderdiv", home);
+        FILE *fp = fopen(path, "r");
+        if (fp) {
+          int v = 0;
+          const int ok = fscanf(fp, "%d", &v);
+          fclose(fp);
+          if (ok == 1 && v >= 1 && v <= 4) {
+            return uint32_t(v);
+          }
+        }
       }
     }
-  }
-  return GHOST_android_is_low_memory_device() ? 2 : 1;
+    {
+      char value[PROP_VALUE_MAX] = {};
+      if (__system_property_get("debug.blender.renderdiv", value) > 0 && value[0] != '\\0') {
+        const int v = atoi(value);
+        if (v >= 1 && v <= 4) {
+          return uint32_t(v);
+        }
+      }
+    }
+    return GHOST_android_is_low_memory_device() ? 2 : 1;
+  }();
+  return divisor;
 }'''
 pattern = re.compile(r"inline uint32_t GHOST_android_render_scale_divisor\(\)\s*\{.*?\n\}", re.S)
 if pattern.search(s):

@@ -30,7 +30,7 @@ DEFAULT_UI_SCALE = 0.85
 # The interface must never grow past what the slider allows. Anything above this is
 # not a choice the user made, it is drift, and drift is what made the UI cover the
 # whole screen and get bigger on every attempt.
-MAX_UI_SCALE = 1.6
+MAX_UI_SCALE = 1.25
 DEFAULT_BUTTON_SCALE = 1.25   # layout.scale_y: bigger than a desktop row, not double
 
 
@@ -803,18 +803,19 @@ class TOUCH_PT_panel(bpy.types.Panel):
         box = layout.box()
         box.label(text="Display")
         if prefs:
-            box.prop(prefs, "ui_scale", text="UI scale")
+            box.prop(prefs, "ui_scale", text="UI scale", slider=False)
             box.prop(prefs, "button_scale", text="Button height")
             sub = box.column(align=True)
             sub.scale_y = scale * 0.8
             sub.operator("touch.apply_scale", icon='FULLSCREEN_ENTER')
+            sub.operator("touch.reset_ui", text="Reset size", icon='FILE_REFRESH')
             sub.operator("touch.toggle_headers", icon='MENU_PANEL')
 
 
 class TOUCH_AP_preferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
-    ui_scale: FloatProperty(name="UI scale", default=DEFAULT_UI_SCALE, min=0.8, max=1.6)
+    ui_scale: FloatProperty(name="UI scale", default=DEFAULT_UI_SCALE, min=0.8, max=1.25)
     button_scale: FloatProperty(name="Button height", default=DEFAULT_BUTTON_SCALE, min=1.0, max=2.4)
     auto_hide_headers: BoolProperty(name="Auto-hide headers", default=True)
     prisma_navigation: BoolProperty(name="Prisma3D navigation", default=True,
@@ -824,7 +825,7 @@ class TOUCH_AP_preferences(bpy.types.AddonPreferences):
 
     def draw(self, context):
         col = self.layout.column()
-        col.prop(self, "ui_scale")
+        col.prop(self, "ui_scale", slider=False)
         col.prop(self, "button_scale")
         col.prop(self, "auto_hide_headers")
         col.prop(self, "prisma_navigation")

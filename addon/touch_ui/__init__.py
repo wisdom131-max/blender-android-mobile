@@ -804,6 +804,12 @@ class TOUCH_PT_panel(bpy.types.Panel):
         box.label(text="Display")
         if prefs:
             box.prop(prefs, "ui_scale", text="UI scale", slider=False)
+            # Chrome only: headers, bars and pop-ups grow, editor contents do not. This is the
+            # control to reach for when buttons are too small to hit, because the viewport, node
+            # canvas and outliner keep their own size. Drawn only when the build has the setting.
+            view = getattr(context.preferences, "view", None)
+            if view is not None and hasattr(view, "ui_scale_menu"):
+                box.prop(view, "ui_scale_menu", text="Menu scale", slider=False)
             box.prop(prefs, "button_scale", text="Button height")
             sub = box.column(align=True)
             sub.scale_y = scale * 0.8

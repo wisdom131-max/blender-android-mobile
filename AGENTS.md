@@ -1249,3 +1249,32 @@ previously raised IsADirectoryError and afterwards installed without raising, wh
 installed normally. Local Blender restored afterwards.
 
 **Files:** ci/patch-studiolight.py, ci/apply-integration.sh.
+
+### 2026-12-25 15:10 WAT — MCP one-tap setup, and the blur
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* identical.
+
+**The MCP traceback is the clipboard.** `relay.start()` is clean (daemon thread, returns True), but
+`MCP_OT_relay_token` and `MCP_OT_copy_config` both did `context.window_manager.clipboard = ...`, which
+Android can refuse, and the panel only ever copied the token, never showed it. So the buttons looked
+broken and the token was unreadable even when it had been saved. Fixed: `_safe_clipboard()` guards both
+writes and falls back to `~/mcp_token.txt`; the panel shows `Token: <first 24 chars>`; and
+`mcp.relay_token` is now **"New token and start"**, generating, saving, displaying and starting the
+relay in one tap instead of the three-step copy-then-Start dance.
+
+**Why the app is blurry.** `GHOST_android_render_scale_divisor()` defaults to 2 on any device the port
+calls low-memory (`GHOST_android_is_low_memory_device()`: under 6 GB), so Blender draws the whole window
+at half resolution and the surface upscales it. `_ensure_render_divisor()` writes 1 once when the
+device has 3 GB or more and no divisor file exists yet, so the display is native-sharp; under 3 GB it
+leaves the safe default, and the perf governor can still lower it. It never overwrites an existing file.
+
+**How other MCP setups compare.** The established Blender MCP servers (ahujasid/blender-mcp, Blender
+Lab's official server) all run a socket server inside Blender plus a client on the same machine. That
+model cannot work here because there is no "same machine" for a remote agent, so the phone polling out
+to the relay is the correct shape; what was wrong was the setup friction, not the architecture.
+
+**Verified** in Blender 5.0.1: the three MCP operators register, `_safe_clipboard` returns False and
+writes the token file instead of raising when the clipboard is denied.
+
+**Files:** addon/mcp_bridge/__init__.py, ci/blender_android_boot.py.

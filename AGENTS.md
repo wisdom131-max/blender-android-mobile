@@ -1084,3 +1084,46 @@ files, `addon_utils.modules()` then LISTS both, a second run copies 0, `_enable_
 `preferences.addons`. By-path loading stays as a fallback only.
 
 **Files:** ci/apply-integration.sh, ci/blender_android_boot.py.
+
+### 2026-12-25 03:40 WAT — why the interface came back huge after a restart, and how other Android ports scale buttons
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* identical.
+
+**The owner's correction was right.** The scale did not drift on its own. The order was: a touch
+landed on the wrong control, then the app was closed, then on reopening everything was huge at once.
+That is a **persisted** value, not drift. The chain is: `view.ui_scale` lives in userpref, the boot
+script and the build-appended autosave call `bpy.ops.wm.save_userpref()` every 60 seconds, so a
+stray drag on a scale slider is written to disk within a minute and restored on the next launch. Both
+scale controls were sliders (`box.prop(prefs, "ui_scale")` in the Touch panel and the add-on
+preferences), and a slider is a drag target: a mis-aimed finger drags it to the end instead of
+tapping it. That is why the huge size appeared exactly where the mis-taps were.
+
+**Fixed in three places, so the whole chain is closed:**
+1. `_clamp_ui_scale()` in the boot script runs synchronously at startup, before the first frame, and
+   resets any saved value outside 0.75-1.25 to 1.00, logging the correction. The app can no longer
+   open wrong.
+2. Both scale controls are `slider=False` number fields, so only the arrow steps move them; a drag
+   across them does nothing.
+3. The preference range and `MAX_UI_SCALE` are both 0.8-1.25, so the control and the guard cannot
+   disagree, and "Reset size" now sits next to Apply in the panel.
+
+**Research the owner asked for.** Another Android port, `Wanderson-Magalhaes/blender_for_android`,
+solves the small-button problem in `editors/screen/screen_menu_scale.cc` by scoping the multiplier to
+the **chrome only**: headers, top bar, status bar, navigation and tool bars, and pop-ups, while editor
+content keeps its size. Its reasoning is exactly this bug: "Raising the Resolution Scale answers the
+first and makes the second worse: it enlarges the 3D viewport grid, the node canvas, the outliner rows
+and every line width in the program along with the header it was raised for." It moves `U.scale_factor`
+and `U.widget_unit` for the length of a scope, the way `wm_surface_constant_dpi_set_userpref()` pins a
+VR mirror. Blender's own commit rBbf75b248180e states the rule directly: "U.ui_scale is the setting
+from the user preferences and should never be used for drawing."
+
+**Consequence for us:** using `view.ui_scale` to make touch targets bigger is the wrong knob, and it
+is what made one mis-tap able to wreck the whole interface. The proper fix is chrome-scoped scaling
+like the other port, which is a C++ change and is NOT attempted here. This commit only makes the
+existing control safe and self-correcting.
+
+**Verified** in Blender 5.0.1: saved 2.4 -> 1.00, 1.6 -> 1.00, 1.25 kept, 1.0 kept, 0.6 -> 1.00, with
+the correction logged; preference range 0.8-1.25 default 0.85; MAX_UI_SCALE 1.25.
+
+**Files:** ci/blender_android_boot.py, addon/touch_ui/__init__.py.

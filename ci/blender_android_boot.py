@@ -586,6 +586,8 @@ def register():
     _ensure_menu_scale()
     _ensure_user_dirs()
     _ensure_render_divisor()
+    # Before the restore timer can open the autosave session.
+    _ensure_load_ui()
     bpy.app.timers.register(_enable_all, first_interval=1.5)
     bpy.app.timers.register(_restore_tick, first_interval=3.0)
     bpy.app.timers.register(_autosave_tick, first_interval=AUTOSAVE_SECONDS, persistent=True)
@@ -594,7 +596,7 @@ def register():
 # The interface scale is saved in userpref and restored on every launch, so one stray
 # drag on a scale slider came back as a huge interface on the next start and had to be
 # fought again each time. These are the bounds the app will accept from saved settings.
-UI_SCALE_MIN = 0.75
+UI_SCALE_MIN = 0.5
 UI_SCALE_MAX = 1.25
 
 
@@ -646,6 +648,24 @@ def _ensure_render_divisor():
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("1")
         _log("render divisor set to 1 (%.1f GB RAM): native sharpness" % total_gb)
+    except Exception:
+        pass
+
+
+def _ensure_load_ui():
+    """Stop opening a file from overriding the interface settings.
+
+    A .blend carries its own UI: screens, and with "Load UI" enabled, the interface
+    settings that were current when it was saved. This port restores the autosave session
+    on every launch, so the app came back with the sizes of whenever that file was
+    written, which is why leaving the app and returning made everything bigger than the
+    preference panel said, even after saving the preference. Turning Load UI off keeps the
+    saved preferences in charge. This is the standard Blender answer to exactly this
+    complaint.
+    """
+    try:
+        bpy.context.preferences.filepaths.use_load_ui = False
+        _log("load UI off: opening a file no longer overrides the interface")
     except Exception:
         pass
 

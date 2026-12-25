@@ -351,10 +351,95 @@ def _mirror_addons(directories):
     return target, copied
 
 
-# What a fresh install on the phone starts the Menu Scale on. Headers, bars and pop-ups
-# grow by this fraction while editor contents keep their size, which is how touch targets
-# are made usable without enlarging the viewport, the node canvas or the outliner.
+# Menu Scale is the chrome-only multiplier: headers, bars and pop-ups grow while editor
+# contents keep their size. Rather than a number picked for one device, it is derived from
+# the screen's own density so the same build suits any phone, and a tablet ends up with
+# almost none of it because its chrome is already large in dp.
+#
+# The arithmetic: Blender's widget unit at the 160 dpi this port assumes is
+# 18 * (160/72) + 2 = 42 px. On a screen whose real density is D, that same 42 px is only
+# 42 * 160 / D dp, so a 320 dpi phone gets a 21 dp widget unit -- about half the size a
+# finger needs. The multiplier is whatever brings that back up to TARGET_CHROME_DP.
 MENU_SCALE_DEFAULT = 0.5
+TARGET_CHROME_DP = 40.0
+ASSUMED_DPI = 160.0
+MAX_MENU_SCALE = 0.8
+
+
+def _screen_density_dpi():
+    """The display density Android reports for this device, or None if it is not readable.
+
+    ro.sf.lcd_density is the classic location; vendor and system partitions carry it on
+    newer builds. None means "work it out another way", not "assume a phone".
+    """
+    for path in ("/system/build.prop",
+                 "/vendor/build.prop",
+                 "/system/system/build.prop",
+                 "/default.prop"):
+        try:
+            with open(path, "r", errors="ignore") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if line.startswith("ro.sf.lcd_density="):
+                        return int(line.split("=", 1)[1])
+        except Exception:
+            continue
+    return None
+
+
+def _adaptive_menu_scale():
+    """Menu Scale that suits this screen rather than one hand-picked number."""
+    dpi = _screen_density_dpi()
+    if dpi is None or not (120 <= dpi <= 640):
+        return MENU_SCALE_DEFAULT
+    widget_px = 18.0 * (ASSUMED_DPI / 72.0) + 2.0
+    widget_dp = widget_px * ASSUMED_DPI / float(dpi)
+    if widget_dp <= 0.0:
+        return MENU_SCALE_DEFAULT
+    extra = (TARGET_CHROME_DP / widget_dp) - 1.0
+    return round(max(0.0, min(MAX_MENU_SCALE, extra)), 2)
+
+
+def _ensure_user_dirs():
+    """Create the folders Blender's own tools copy into, and say which are writable.
+
+    Installing a studio light runs user_resource('DATAFILES', 'studiolights/<type>',
+    create=True) and reports "Failed to create" when that returns None. The same call
+    backs matcaps, HDRIs, asset libraries and the config, so a single unwritable or
+    uncreatable folder breaks several buttons at once and looks like a bug in the button.
+    Creating them here, once, at startup, is the difference between a working Install
+    Light button and an error.
+    """
+    results = []
+    for kind, sub in (("DATAFILES", "studiolights/matcap"),
+                      ("DATAFILES", "studiolights/world"),
+                      ("DATAFILES", "studiolights/studio"),
+                      ("DATAFILES", "assets"),
+                      ("CONFIG", None),
+                      ("SCRIPTS", "addons")):
+        label = "%s/%s" % (kind, sub or "")
+        try:
+            # CONFIG takes no path argument: passing one raises TypeError, which used to
+            # show up as a failed directory in the log for no reason.
+            if sub is None:
+                path = bpy.utils.user_resource(kind)
+            else:
+                path = bpy.utils.user_resource(kind, path=sub, create=True)
+        except Exception as exc:
+            results.append("%s FAILED %s" % (label, type(exc).__name__))
+            continue
+        if not path:
+            results.append("%s FAILED null" % label)
+            continue
+        try:
+            probe = os.path.join(path, ".write-probe")
+            with open(probe, "w", encoding="utf-8") as handle:
+                handle.write("1")
+            os.remove(probe)
+            results.append("%s ok" % label)
+        except Exception:
+            results.append("%s NOT WRITABLE" % label)
+    _log("user dirs: " + " | ".join(results))
 
 
 def _ensure_menu_scale():
@@ -381,9 +466,10 @@ def _ensure_menu_scale():
         return
     try:
         if current <= 0.0:
-            view.ui_scale_menu = MENU_SCALE_DEFAULT
-            _log("menu scale was 0 (off), set to %.2f so headers and bars are touchable"
-                 % MENU_SCALE_DEFAULT)
+            wanted = _adaptive_menu_scale()
+            view.ui_scale_menu = wanted
+            _log("menu scale was 0 (off), set to %.2f for density %s dpi"
+                 % (wanted, _screen_density_dpi()))
         else:
             _log("menu scale already %.2f" % current)
     except Exception:
@@ -498,6 +584,7 @@ def register():
              + traceback.format_exc().strip().splitlines()[-1])
     _clamp_ui_scale()
     _ensure_menu_scale()
+    _ensure_user_dirs()
     bpy.app.timers.register(_enable_all, first_interval=1.5)
     bpy.app.timers.register(_restore_tick, first_interval=3.0)
     bpy.app.timers.register(_autosave_tick, first_interval=AUTOSAVE_SECONDS, persistent=True)

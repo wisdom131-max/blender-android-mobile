@@ -1151,3 +1151,38 @@ which stays correct on older versions. Swept the tree for any other `scene.clip`
 MOCAP_PT_panel.
 
 **Files:** addon/mocap_pack/__init__.py.
+
+### 2026-12-25 07:45 WAT — the chrome-scale cure was already in the fork; it was inert
+
+**Rules reminder:** deps job untouched. `build-full.yml` not modified this run. No downgrades:
+host and target WITH_* identical.
+
+**Finding before writing any C++.** The proper cure is NOT missing. `wisdom131-max/blender_for_android`
+already carries the whole mechanism from the reference port: `source/blender/editors/screen/
+screen_menu_scale.cc` (7236 bytes, identical to Wanderson-Magalhaes), `ANDROID_TOUCH_UI_SCALE_STUDY.md`,
+`USER_UI_SCALE_MENU_ANDROID 0.5f` with `USER_UI_SCALE_MENU_DEFAULT` pointing at it on Android,
+`float ui_scale_menu` in DNA, an RNA property "Menu Scale" with an explicit default (the makesrna
+host-tool trap already handled), a versioning step in `versioning_userdef.cc`, and `ScopedMenuScale`
+guards in `area.cc` at the region draw, the region sizing pass and `ED_area_headersize()`.
+
+**Why it did nothing for this owner.** The versioning step that defaults the setting is guarded by
+`!USER_VERSION_ATLEAST(503, 14)`, so it only runs for preference files older than that subversion. An
+existing install already past it keeps `ui_scale_menu = 0`, and 0 is now a legitimate value meaning
+"off" rather than "missing". So the cure compiled in, was active by default for a fresh install, and
+was silently disabled for every upgraded one. Writing a second C++ implementation would have duplicated
+a solved problem and risked the green build for nothing.
+
+**Done instead, all in our own patch surface:**
+1. `_ensure_menu_scale()` in the boot script sets `preferences.view.ui_scale_menu` to 0.5 when it is 0,
+   then writes a `menuscale-applied` marker so a later deliberate 0 is respected and it never re-enables
+   itself. Silently no-ops on a build without the property.
+2. The Touch panel's Display box gained a "Menu scale" control, drawn only when
+   `preferences.view.ui_scale_menu` exists, so the knob that fixes touch targets is reachable without
+   digging into Preferences. It is a number field, not a slider, for the same reason as the size control.
+
+**Verified** in Blender 5.0.1: with the property absent the function returns without writing the marker;
+with it present and 0 it sets 0.5 and records; a later deliberate 0 is left alone; a chosen 0.35 is
+never overwritten. The add-on still registers on a build without the property, so the guarded control
+cannot break an older Blender.
+
+**Files:** ci/blender_android_boot.py, addon/touch_ui/__init__.py.

@@ -351,6 +351,51 @@ def _mirror_addons(directories):
     return target, copied
 
 
+# What a fresh install on the phone starts the Menu Scale on. Headers, bars and pop-ups
+# grow by this fraction while editor contents keep their size, which is how touch targets
+# are made usable without enlarging the viewport, the node canvas or the outliner.
+MENU_SCALE_DEFAULT = 0.5
+
+
+def _ensure_menu_scale():
+    """Turn the chrome scale on for a preferences file that predates the setting.
+
+    The build already scales the chrome (Menu Scale: headers, top bar, status bar, tool
+    and navigation bars, pop-ups) and leaves editor contents alone. It is on by default
+    for a fresh install, but a preferences file written before the setting existed reads
+    back 0, and 0 now legitimately means "off" rather than "missing". So an upgraded
+    install kept the old small touch targets and the cure looked absent.
+
+    Applied once, then recorded, so a later deliberate 0 is respected instead of being
+    re-enabled on every launch. Silently does nothing on a build without the property.
+    """
+    directory = _diag_dir()
+    marker = os.path.join(directory, "menuscale-applied") if directory else None
+    if marker and os.path.exists(marker):
+        return
+    try:
+        view = bpy.context.preferences.view
+        current = float(view.ui_scale_menu)
+    except Exception:
+        # No such setting in this build: nothing to do, and nothing to record.
+        return
+    try:
+        if current <= 0.0:
+            view.ui_scale_menu = MENU_SCALE_DEFAULT
+            _log("menu scale was 0 (off), set to %.2f so headers and bars are touchable"
+                 % MENU_SCALE_DEFAULT)
+        else:
+            _log("menu scale already %.2f" % current)
+    except Exception:
+        return
+    if marker:
+        try:
+            with open(marker, "w", encoding="utf-8") as handle:
+                handle.write("1\n")
+        except Exception:
+            pass
+
+
 def _enable_all():
     import addon_utils
     bundle = _wire_network()
@@ -452,6 +497,7 @@ def register():
         _log("ca bundle: early install failed: "
              + traceback.format_exc().strip().splitlines()[-1])
     _clamp_ui_scale()
+    _ensure_menu_scale()
     bpy.app.timers.register(_enable_all, first_interval=1.5)
     bpy.app.timers.register(_restore_tick, first_interval=3.0)
     bpy.app.timers.register(_autosave_tick, first_interval=AUTOSAVE_SECONDS, persistent=True)
